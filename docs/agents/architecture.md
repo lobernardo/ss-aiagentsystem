@@ -6,106 +6,98 @@
 
 ### Style
 
-The app is a layered Rails 7.2 monolith (MVC + service objects + Wisper listeners + Sidekiq jobs) with a Vue 3 SPA. ScanSolo is an isolated `ScanSolo::` namespace extension inside the upstream Chatwoot tree, and `enterprise/` is an overlay mounted through `prepend_mod_with`/`include_mod_with` (`app/models/account.rb:248`).
+Rails MVC monolith (Chatwoot CE) with a namespaced `ScanSolo::` extension layer (service objects, jobs, policies, jbuilder views) plus a Vue 3 SPA, and an `enterprise/` overlay.
 
 ### Directory layout
 
 ```
 app/
-  controllers/api/v1/accounts/scan_solo/   # account-scoped ScanSolo REST (BaseController gates scansolo_enabled)
-  controllers/webhooks/scan_solo/          # Make callback (ActionController::API, HMAC-verified)
-  models/scan_solo/                        # 26 ScanSolo models, tables scan_solo_*
-  services/scan_solo/                      # domain logic: ai_turn, actions, pipeline, lead_state, cadence,
-                                           #   quote, proposal, make, knowledge, handoff, opt_out, messaging, reports
+  controllers/api/v1/accounts/scan_solo/   # ScanSolo REST API (BaseController gates on account.scansolo_enabled?)
+  controllers/webhooks/scan_solo/          # make_controller.rb, the only unauthenticated ScanSolo endpoint
+  models/scan_solo/                        # 26 models, tables prefixed scan_solo_
+  services/scan_solo/                      # domain core: ai_turn, actions, pipeline, cadence, quote, proposal, knowledge, make, handoff, opt_out, reports
   jobs/scan_solo/                          # 11 Sidekiq/ActiveJob jobs
-  policies/scan_solo/                      # 16 Pundit policies
-  views/api/v1/accounts/scan_solo/         # jbuilder responses
-  javascript/dashboard/routes/dashboard/scansolo/  # Vue screens: pipeline, agent, knowledge, followups, proposals, executions, reports
-  javascript/dashboard/store/scansolo/     # Pinia stores (one per screen)
-  javascript/dashboard/api/scansolo*.js    # ApiClient subclasses
-config/
-  routes.rb                                # namespace :scan_solo (l.462), webhooks/scan_solo/make (l.764)
-  schedule.yml                             # sidekiq-cron (3 scan_solo_* jobs)
-  initializers/scansolo_constants.rb       # timeouts / thresholds
-  initializers/rack_attack.rb              # ScanSolo throttles
-  scan_solo/quote_request_email.yml        # quote email config
-lib/custom_exceptions/scan_solo.rb         # ScanSolo exceptions mapped to 403/422
-enterprise/                                # proprietary overlay (removed in FOSS CI)
-db/migrate/                                # 224 migrations; schema.rb with pgvector
-docker-compose.scansolo.yaml               # prod stack: rails, sidekiq, postgres, redis, gotenberg, minio, caddy, backup
+  policies/scan_solo/                      # Pundit policies (16)
+  views/api/v1/accounts/scan_solo/         # jbuilder response views
+  listeners/ + services/scan_solo/conversation_listener.rb   # wisper event subscribers
+  javascript/dashboard/                    # Vue 3 dashboard; routes/dashboard/scansolo/, store/scansolo/, api/scansolo*.js
+enterprise/                                # Chatwoot EE overlay (separate license)
+config/                                    # routes.rb, sidekiq.yml, schedule.yml, llm.yml, scan_solo/quote_request_email.yml
+db/migrate/                                # 227 migrations; ScanSolo from 20260918005004
+lib/                                       # custom_exceptions/scan_solo.rb, llm/, integrations/
+spec/                                      # RSpec tree; spec/services/scan_solo, spec/requests/api/v1/accounts/scan_solo
+tests/playwright/                          # E2E suite
+docker/ + docker-compose.scansolo.yaml     # prod stack: rails, sidekiq, postgres, redis, gotenberg, minio, caddy, backup
 ```
 
 ### Layer responsibilities
 
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| Controllers (`Api::V1::Accounts::ScanSolo::*`) | Feature-flag 404 gate, Pundit authorize (403), request-shape validation, 422 `{ error: code }` | Database rules, state transitions |
-| Listener (`ScanSolo::ConversationListener`) | Eligibility classification, routing to services/jobs | AI logic, writes (delegates every write) |
-| Services (`app/services/scan_solo/**`) | Domain rules, transactions, audit (`ScanSolo::AuditLogger`) | HTTP status mapping |
-| Jobs (`app/jobs/scan_solo/*`) | Async execution, locks, retries | Eligibility decisions (e.g. `CadenceDueAttemptJob` applies `AttemptPrecheck`) |
-| Models (`app/models/scan_solo/*`) | Associations, enums, closed-vocabulary validations, append-only `readonly?` | Cross-aggregate workflows |
-| Pinia stores / API clients | Camelized client state, HTTP calls | Business rules (server authoritative) |
+| Controllers (`Api::V1::Accounts::ScanSolo::*`) | Param validation → 422, Pundit `authorize`, 404 when `scansolo_enabled?` is false, rendering | Domain rules (delegated to services) |
+| Listener (`ScanSolo::ConversationListener`) | Routing native message events, the eligibility gate, enqueuing | AI logic or direct writes ("delegates every write to services") |
+| Services (`app/services/scan_solo/`) | State transitions, cadence, AI turn, proposals, quote e-mail, audit | HTTP rendering |
+| Jobs (`app/jobs/scan_solo/`) | Async execution, per-conversation Redis mutex (`ScanSolo::AiTurnJob`) | Business decisions (delegated to services) |
+| Models (`app/models/scan_solo/`) | Enums, inclusion validations, associations, unique-index invariants | Cross-entity workflows |
+| Policies (`app/policies/scan_solo/`) | Role checks (`administrator?`, `commercial_user?`) | Data scoping beyond the account |
+| Vue dashboard | ScanSolo UI (pipeline Kanban, AI agent center, knowledge, proposals, reports) | Business classification (e.g. `commercial_status` comes from the server) |
 
 ### External integration points
 
 | System | Client/config | Notes |
 |---|---|---|
-| LLM (chat + embeddings) | `RubyLLM.context` in `ai_turn/model_invoker.rb`; `RubyLLM.embed` in `knowledge/embedding_service.rb` | Timeout `AI_TURN_MODEL_TIMEOUT` 45s, `AI_TURN_MODEL_MAX_RETRIES` 1 |
-| Make | `HTTParty.post` in `make/outbound_request_service.rb`; credentials `scan_solo.make.{scenario_url,secret,inbound_signing_secret}` | Header `X-Idempotency-Key`; inbound `X-Make-Signature` HMAC-SHA256 |
-| Gotenberg | `proposal/gotenberg_client.rb`; env `SCANSOLO_GOTENBERG_URL` | Local mode takes precedence over Make (`Proposal::Integration.provider!`) |
-| WhatsApp templates | `messaging/native_template_sender.rb`, `template_resolver.rb` | Mapping in `scan_solo_template_mappings` |
-| Email (quote/proposal) | Native Chatwoot email inbox (`quote/mailbox.rb`, ActionMailbox) | Quote inbox comes from published `AiAgentConfig` |
+| Make | `ScanSolo::Make::OutboundRequestService`; credentials `scan_solo.make.{scenario_url,secret,inbound_signing_secret}` | Callback HMAC-SHA256 in `X-Make-Signature` |
+| Gotenberg | `ScanSolo::Proposal::GotenbergClient`; `SCANSOLO_GOTENBERG_URL` | Takes precedence over Make (`ScanSolo::Proposal::Integration.local?`) |
+| LLM | `lib/llm`, `config/llm.yml`, `ScanSolo::AiAgent::ModelResolver` | Mock `ScanSolo::TestMode::MockLlmProvider` in specs |
+| Embeddings | `ScanSolo::Knowledge::EmbeddingService` | pgvector `vector(1536)` |
+| WhatsApp templates | `ScanSolo::Messaging::NativeTemplateSender`, `TemplateResolver` | Approved Meta templates for cadence |
+| E-mail | `ScanSolo::Quote::Mailbox`, `ScanSolo::Notifications::EmailAdapter` | Quote request/reply, proposal delivery |
 
-### Macro flow: inbound message → AI turn
-
-```
-WhatsApp msg -> Message persisted -> AsyncDispatcher -> ScanSolo::ConversationListener#message_created
-   |-- reconcile_delivery (scansolo_origin outgoing) -> Messaging::DeliveryReconciler
-   |-- route_quote_reply (email quote inbox)         -> QuoteReplyJob [medium]
-   '-- Eligibility.for_message --eligible--> handle_incoming
-          OpportunityBootstrapService -> InboundMessageTransitionRule -> Cadence::ReplyInterruptionService
-          OptOut::KeywordMatcher -> OptOut::MarkService
-          Quote::UpdateScheduler (attachment / map URL)
-          AiTurnJob [medium, Redis mutex per conversation, TTL 3min]
-             -> TurnOrchestrator -> InputGuardrail -> ModelInvoker (<=2 attempts)
-             -> AttemptRunner -> Actions::Registry/Executor -> OutputValidator -> ResponseSender
-                  commercial request (escalate_to_commercial / negotiation_requested):
-                  Actions::EscalateToCommercialAction | Negotiation::RequestService | AttemptRunner#escalate_negotiation!
-                     -> Commercial::EscalationService (lock!, 1 decision per correlation_id)
-                        -> Commercial::EscalationGate.decide (pure: stage, QuoteRequest.sent_at, email_redirect_count)
-                           approved -> mark + `commercial.escalated` (+ Notifications::Publisher on the 1st escalation, after commit)
-                           refused  -> `commercial.escalation_refused` (+1 email_redirect_count only on primeiro_pedido_email)
-                  AttemptRunner picks the reply from the turn's decision; {{LINK_ARTUR}} -> wa.me only when approved
-```
-
-- `ScanSolo::Commercial::EscalationGate` is the only eligibility decision for the commercial WhatsApp link; it is called only by `EscalationService`, the shared entry point of the 3 escalation paths, so no guard is repeated in the action, `Negotiation::RequestService` or `AttemptRunner`. The LLM only signals the request; the application decides.
-
-### Macro flow: quote → proposal → delivery
+### Macro flow: inbound message to AI reply
 
 ```
-LeadState::CompletionService --after commit--> QuoteRequestJob [medium] --> email to commercial
-commercial reply (email) --> QuoteReplyJob --> Quote::ReplyProcessor --> ResponseBlockParser
-     valid  --> QuoteRequest replied --> Proposal::GenerateService
-                   provider: LocalProvider (Gotenberg, ProposalLocalGenerationJob)
-                           | MakeProvider (OutboundRequestService -> Make -> POST /webhooks/scan_solo/make)
-                           | MockProvider (dev/test)
-                   --> ProposalVersion awaiting_approval --> ProposalApprovalRequestJob
-     invalid --> correction_requested --> correction email
-approve (admin/commercial) --> ProposalDeliveryJob --> PDF email to lead --> WhatsApp notice --> proposta_enviada
+WhatsApp --> Chatwoot Message (native) --> Dispatcher/AsyncDispatcher
+                                             |
+                                             v
+                              ScanSolo::ConversationListener
+                 (reconcile delivery, route quote reply, Eligibility)
+                                             |
+        +------------------+-----------------+------------------+
+        v                  v                 v                  v
+ OpportunityBootstrap  InboundMessage   Cadence::Reply     OptOut::Keyword
+                       TransitionRule   Interruption       Matcher
+                                             |
+                                             v
+                     ScanSolo::AiTurnJob (queue medium, Redis mutex)
+                                             |
+                                             v
+          TurnOrchestrator: ContextAssembler -> InputGuardrail -> ModelInvoker
+                  -> AttemptRunner (Actions::Registry) -> OutputValidator -> ResponseSender
 ```
 
-### Macro flow: cron
+### Macro flow: proposal generation
 
 ```
-sidekiq-cron (config/schedule.yml, queue scheduled_jobs)
-  */5 * * * *  CadenceDueAttemptJob     -> row lock -> AttemptPrecheck -> send | defer | cancel
-  */5 * * * *  StaleTurnSweeperJob      -> fail turns pending > AI_TURN_STALE_THRESHOLD (10min)
-  0 9 * * 1    WeeklyReportSnapshotJob  -> upsert scan_solo_report_snapshots
+QuoteRequestJob --> e-mail to commercial --> reply --> QuoteReplyJob
+   --> Quote::ResponseBlockParser / ReplyProcessor
+   --> Proposal::GenerateService --> Integration.provider!
+          |-- LocalProvider --> ProposalLocalGenerationJob --> Gotenberg PDF
+          |-- MakeProvider  --> MakeRequest --> Make --> POST /webhooks/scan_solo/make
+   --> awaiting_approval --> ApproveService --> ProposalDeliveryJob (e-mail + WhatsApp notice)
+```
+
+### Macro flow: scheduled jobs (sidekiq-cron)
+
+```
+config/schedule.yml
+  */5 * * * *  ScanSolo::CadenceDueAttemptJob   (scheduled_jobs) --> due cadence attempts
+  */5 * * * *  ScanSolo::StaleTurnSweeperJob    (scheduled_jobs) --> fail stale pending turns
+  0 9 * * 1    ScanSolo::WeeklyReportSnapshotJob(scheduled_jobs) --> freeze previous week report
 ```
 
 ## Related documents
 
-- [`project_overview.md`](project_overview.md): purpose and end-to-end macro flow
-- [`tech_stack.md`](tech_stack.md): versions of runtime, frameworks, test tools
-- [`domain_rules.md`](domain_rules.md): rules implemented by the service layer
-- [`dependencies.md`](dependencies.md): external services and shared infrastructure
+- [`project_overview.md`](project_overview.md) — purpose and macro flow
+- [`domain_rules.md`](domain_rules.md) — rules implemented by the services
+- [`data_model.md`](data_model.md) — ScanSolo tables
+- [`dependencies.md`](dependencies.md) — external services and infra

@@ -6,58 +6,57 @@
 
 ### Runtime and language
 
-- **Language**: Ruby 3.4.4 (`Gemfile` `ruby '3.4.4'`, `.ruby-version`); JavaScript on Node 24.x (`package.json` engines, `.nvmrc` 24.13.0)
-- **Framework**: Rails 7.2.3.1 (`Gemfile`); Vue ^3.5.12 + Vite 6.4.2 via `vite_rails` (`package.json`)
+- **Language**: Ruby 3.4.4 (Gemfile `ruby '3.4.4'`, `.ruby-version`) + JavaScript/Vue on Node 24.x (`package.json` engines, `.nvmrc` 24.13.0)
+- **Framework**: Rails 7.2.3.1 (Gemfile.lock) + Vue ^3.5.12 / Vite 6.4.2 via vite_rails
 
 | Component | Value | Source |
 |---|---|---|
-| Upstream base | Chatwoot 4.17.1 | `package.json` `version` |
-| Web server | Puma 7.2.1 | `Gemfile.lock` |
-| Worker | Sidekiq 7.3.10 + sidekiq-cron | `Gemfile`, `config/sidekiq.yml`, `config/schedule.yml` |
-| Database | PostgreSQL + pgvector (`vector`, `pg_trgm`, `pgcrypto`, `pg_stat_statements`) | `db/schema.rb` |
-| Cache / queue backend | Redis (`redis` 5.0.6, `redis-namespace`) | `Gemfile.lock` |
-| Realtime | ActionCable (`@rails/actioncable` 6.1.3) | `config/cable.yml`, `package.json` |
-| LLM | `ruby_llm` 1.15.0, `ruby_llm-schema`, `ai-agents` 0.12.0 | `Gemfile.lock` |
-| Vector search | `neighbor` 0.2.3 (`has_neighbors :embedding`, vector(1536)) | `app/models/scan_solo/knowledge_chunk.rb` |
-| JSON schema | `json_schemer` 0.2.24 | `make/callback_verifier.rb` |
-| HTTP (outbound Make) | `httparty` 0.24.0 | `make/outbound_request_service.rb` |
-| Frontend state | Pinia ^3.0.4 (ScanSolo stores), Vuex ~4.1 (upstream) | `package.json`, `store/scansolo/*.js` |
+| HTTP server | Puma ~> 7.2 (7.2.1) | Gemfile, `config/puma.rb` |
+| Workers | Sidekiq ~> 7.3.10 + sidekiq-cron | `config/sidekiq.yml`, `config/schedule.yml` |
+| Database | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`) | `docker-compose.yaml` |
+| Cache / queue backend | Redis | `docker-compose.yaml`, `REDIS_URL` |
+| Package managers | Bundler; pnpm@10.2.0 | `package.json` packageManager |
+| Frontend state | Vuex ~4.1.0, Pinia ^3.0.4, vue-router ~4.4.5, vue-i18n 9.14.5 | `package.json` |
 | Styling | Tailwind ^3.4.19 | `tailwind.config.js` |
-| Package managers | Bundler 2.5.16; pnpm@10.2.0 | `Gemfile.lock`, `package.json` |
+| Realtime | ActionCable (`@rails/actioncable` 6.1.3) | `config/cable.yml` |
 
 ### Tests
 
-| Concern | Ruby | JS | E2E |
-|---|---|---|---|
-| Runner | RSpec (`rspec-rails`, `.rspec --require spec_helper`) | Vitest 3.0.5 (jsdom, globals) | Playwright (`tests/playwright/playwright.config.ts`) |
-| Assertions | rspec-expectations, shoulda-matchers, skooma (OpenAPI) | Vitest `expect`, `@vue/test-utils` | Playwright `expect` |
-| Mocks / fixtures | webmock, mock_redis, climate_control, factory_bot_rails, database_cleaner, test-prof | `vi.mock`, fake-indexeddb, `__mocks__/fileMock.js` | API setup via `apiCall` |
-| Coverage | simplecov (+json formatter) | `@vitest/coverage-v8` (lcov, text) | n/a |
-| Command | `bundle exec rspec spec/path_spec.rb` | `pnpm test`; `pnpm run test:coverage` | `npx playwright test` |
+| Concern | Tool | Version / config |
+|---|---|---|
+| Ruby runner | RSpec (rspec-rails) | >= 6.1.5; `.rspec` `--require spec_helper` |
+| Ruby assertions | rspec-expectations, shoulda-matchers | Gemfile |
+| Ruby mocks/fixtures | webmock, mock_redis, factory_bot_rails, climate_control, database_cleaner, test-prof | Gemfile |
+| Ruby coverage | simplecov + simplecov_json_formatter | Gemfile |
+| Contract tests | skooma (OpenAPI) | Gemfile dev/test |
+| JS runner | Vitest | 3.0.5; `vitest.config.ts`, `vitest.setup.js` |
+| JS component tests | @vue/test-utils, jsdom, fake-indexeddb | ^2.4.6 / ^27.2.0 |
+| JS coverage | @vitest/coverage-v8 | 3.0.5 |
+| E2E | Playwright | `tests/playwright/playwright.config.ts` |
 
-### Build and lint
+Commands:
 
-| Tool | Command |
-|---|---|
-| Dev stack | `pnpm dev` (= `overmind start -f ./Procfile.dev`) |
-| Docker image | `docker build -f ./docker/Dockerfile .` (`Makefile` `docker`) |
-| DB prepare | `bundle exec rails db:chatwoot_prepare` (`Procfile` release) |
-| Ruby lint | `bundle exec rubocop --parallel` (CI), `bundle exec rubocop -a` |
-| JS lint | `pnpm run eslint` (= `eslint app/**/*.{js,vue}`) |
-| Security | `bundle exec brakeman -q --no-pager`, `bundle-audit check` |
+```
+bundle exec rspec spec/path/to/file_spec.rb
+scripts/test.sh                       # ScanSolo rspec subset + vitest
+pnpm test                             # TZ=UTC vitest --no-watch --no-cache --no-coverage --logHeapUsage
+pnpm run test:coverage
+npx playwright test                   # inside tests/playwright
+```
 
 ### External integrations
 
 | System | Client wiring |
 |---|---|
-| LLM provider | `RubyLLM.context` / `RubyLLM.embed` through `lib/llm` |
-| Make | `HTTParty.post`, credentials `scan_solo.make.*` |
-| Gotenberg | `ScanSolo::Proposal::GotenbergClient`, env `SCANSOLO_GOTENBERG_URL` |
-| WhatsApp Cloud API | Native `Channel::Whatsapp` + `ScanSolo::Messaging::NativeTemplateSender` |
-| Object storage | ActiveStorage (`aws-sdk-s3`; `minio` in `docker-compose.scansolo.yaml`) |
+| Make | `ScanSolo::Make::OutboundRequestService` + `CallbackVerifier` (json_schemer) |
+| Gotenberg 8.37.0 | `ScanSolo::Proposal::GotenbergClient`, `SCANSOLO_GOTENBERG_URL` |
+| LLM | ruby_llm >= 1.14.1, ruby-openai, ai-agents >= 0.12.0; `lib/llm`, `config/llm.yml` |
+| PDF/DOCX parsing | pdf-reader, rubyzip ~> 2.4 (`ScanSolo::AiTurn::AttachmentReader`) |
+| Templating | liquid (`ScanSolo::Proposal::TemplateRenderer`) |
+| Object storage | aws-sdk-s3 → MinIO in `docker-compose.scansolo.yaml` |
 
 ## Related documents
 
-- [`dependencies.md`](dependencies.md): service and infrastructure dependencies
-- [`coding_guidelines.md`](coding_guidelines.md): lint-enforced conventions
-- [`architecture.md`](architecture.md): how the stack is layered
+- [`dependencies.md`](dependencies.md) — full dependency roles
+- [`coding_guidelines.md`](coding_guidelines.md) — lint and style enforcement
+- [`architecture.md`](architecture.md) — where each runtime runs

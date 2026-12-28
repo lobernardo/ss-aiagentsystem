@@ -4,64 +4,60 @@
 
 ## AS IS — Current state
 
-### 1. Compact class definitions, one class per file
+### 1. Compact class definitions under the `ScanSolo::` namespace
 
-- Write `class ScanSolo::Pipeline::StageTransitionService`, not nested `module` blocks. This keeps the namespace flat and greppable.
-- Enforced by `.rubocop.yml` `Style/ClassAndModuleChildren: EnforcedStyle: compact` and `Style/OneClassPerFile: Enabled: true`.
+- Declare classes as `class ScanSolo::Pipeline::StageTransitionService`, not nested `module` blocks. Keeps file headers flat.
+- Enforced by `.rubocop.yml` `Style/ClassAndModuleChildren: EnforcedStyle: compact`.
 
-### 2. Line and method size limits
+### 2. Service objects with `self.call` → `new(...).call`
 
-- Lines are at most 150 chars, methods at most 19 lines, ABC size at most 26.
-- Enforced by `.rubocop.yml` `Layout/LineLength Max: 150`, `Metrics/MethodLength Max: 19` and `Metrics/AbcSize Max: 26`. Exceptions use an inline `# rubocop:disable` with the cop name, as in `Actions::Registry.call` (`Metrics/ParameterLists`) and `ProposalVersion#assign_proposal_number` (`Rails/SkipsModelValidations`).
+- Each domain operation is a class with a class-level `call` that delegates to an instance. 102 `def self.call` definitions under `app/services/scan_solo/` (e.g. `ScanSolo::Cadence::StopRecalculatePolicy`, `ScanSolo::Pipeline::InboundMessageTransitionRule`).
+- Pure decision modules expose module functions, e.g. `ScanSolo::Commercial::EscalationGate.decide`.
 
-### 3. Service objects with a class-level `call`
+### 3. Single entry point per state change
 
-- Give each service a `self.call(**kwargs)` that delegates to `new(...).call`, plus a private `attr_reader`. Callers then never handle the instances.
-- Seen in `Pipeline::InboundMessageTransitionRule`, `Cadence::AttemptPrecheck`, `Cadence::StopRecalculatePolicy`, `Cadence::StageEntryEnroller` and `Handoff::TakeoverService`.
+- One service owns each mutation. Controllers and jobs call it and never write directly.
+- `ScanSolo::Pipeline::StageTransitionService` is the only path that changes `stage`. `ScanSolo::Cadence::StopRecalculatePolicy` is the only stop/pause path. `ScanSolo::Make::CallbackVerifier` makes the only callback trust decision.
 
-### 4. Single writer per state transition
+### 4. Rejections raise and map to existing HTTP errors
 
-- Route each state change through 1 service: stage changes through `StageTransitionService` ("Sole call path"), cadence stops through `StopRecalculatePolicy`, terminal attempt results through `AttemptEvidenceRecorder`, outbound Make calls through `Make::OutboundRequestService`, and lead-state collection fields through `LeadState::Writer`.
-- Rejections raise `ActiveRecord::RecordInvalid`, which maps to the global 422 handler (`StageTransitionService#reject!`).
+- Invalid domain input raises `ActiveRecord::RecordInvalid` (global 422) or a `CustomExceptions::ScanSolo::*` error carrying `code`. The controller renders `{ error: code }` with 422.
+- Custom exceptions live in `lib/custom_exceptions/scan_solo.rb` (`ManualLeadRejected`, `QuoteReplyRejected`, `Forbidden`, ...).
 
-### 5. Uniqueness owned by DB indexes, converged with `create_or_find_by!`
+### 5. Validate at the controller boundary
 
-- Concurrent creators converge on 1 row: one opportunity per conversation, one lead state per opportunity, one open enrollment per opportunity+definition, one current version per proposal.
-- Implemented with partial or unique indexes, as documented in the comments of `PipelineOpportunity`, `LeadState`, `CadenceEnrollment` and `ProposalVersion`.
+- Controllers reject malformed input with 422 before any write (`PipelineOpportunitiesController#create` returns `invalid_initial_stage` / `invalid_email`). DB-dependent rules stay in services (`ManualLeadService`, `LeadEmailService`).
 
-### 6. Append-only evidence rows
+### 6. Requirement IDs in header comments
 
-- Audit and history rows cannot change after insert: `def readonly?; persisted?; end` in `AuditEvent`, `PipelineStageEvent`, `MakeCallback` and `LeadStateEvent`.
+- Each ScanSolo class opens with a comment citing requirement IDs (`RF-xx`, `CT-xx`, `RNF-xx`) and its collaborators (e.g. `stage_transition_service.rb`, `make_controller.rb`, `conversation_listener.rb`).
 
-### 7. Domain refusals as coded custom exceptions → 422 `{ error: code }`
+### 7. Closed vocabularies as frozen constants + enums
 
-- Clients get a stable machine code instead of a free-form message.
-- Exceptions live in `lib/custom_exceptions/scan_solo.rb` (`ManualLeadRejected`, `ProposalActionRejected`, `QuoteReplyRejected`, `LeadEmailRejected`, `ProposalTemplateInvalid`). Controllers map them with `rescue_from`, as in `ProposalsController`, `QuoteRepliesController` and `ProposalTemplatesController`.
-- `ScanSolo::BaseController` turns `Pundit::NotAuthorizedError` into 403 `{ error: 'forbidden' }`. A disabled account gets 404 through `prepend_before_action :ensure_scansolo_enabled`.
+- Allowed values are `%w[...].freeze` constants validated with `inclusion`, or integer `enum`s (`PipelineOpportunity::LEAD_SOURCES`, `LeadState::INTENTS`, `ProposalVersion` `status`).
+- Uniqueness is enforced by unique indexes plus `create_or_find_by!` (`OpportunityBootstrapService`, `LeadState::InitializeService`).
 
-### 8. Explicit table names and closed vocabularies in models
+### 8. Pundit authorization with 403 for ScanSolo
 
-- Every ScanSolo model sets `self.table_name = 'scan_solo_*'`. String vocabularies are frozen constants plus an `inclusion` validation: `PipelineOpportunity::LEAD_SOURCES`, `LeadState::INTENTS`, `TemplateMapping::PARAM_SOURCES`. States are integer `enum`s.
+- Each action calls `authorize`. `ScanSolo::BaseController#authorize` turns `Pundit::NotAuthorizedError` into `CustomExceptions::ScanSolo::Forbidden` → 403.
 
-### 9. Requirement-traced header comments
+### 9. Ruby style limits
 
-- Each ScanSolo class opens with a comment citing requirement ids (`RF-xx`, `CT-xx`, `RNF-xx`) and its invariants. Examples: `ConversationListener`, `RetryPolicy`, `CallbackVerifier`, every `app/models/scan_solo/*.rb`.
-- Model headers also carry the annotaterb `== Schema Information` block (`annotaterb` dev gem).
+- Line length 150 (`Layout/LineLength Max: 150`), `Metrics/MethodLength Max: 19`, `Metrics/AbcSize Max: 26`. `Style/FrozenStringLiteralComment` is disabled.
+- Enforced by RuboCop (`.rubocop.yml`, CI `bundle exec rubocop --parallel`), and by the Husky pre-commit hook running `rubocop --force-exclusion -a` on staged `.rb` files.
 
-### 10. Frontend: Pinia + camelized payloads, `<script setup>`, i18n strings
+### 10. Frontend API clients extend `ApiClient`
 
-- All 10 stores in `dashboard/store/scansolo/` use `defineStore` and `camelcase-keys`. 23 of the 24 `.vue` files under `routes/dashboard/scansolo/` use `<script setup>`.
-- Enforced by `.eslintrc.js` rules `vue/no-bare-strings-in-template` (error), `vue/no-static-inline-styles`, `vue/component-name-in-template-casing`, `vue/custom-event-name-casing: camelCase` and `@intlify/vue-i18n/recommended`.
-- Prettier sets `printWidth 80`, `singleQuote` and `trailingComma es5` (`.prettierrc`).
+- `app/javascript/dashboard/api/scansolo*.js` define classes like `class ScanSoloProposalsAPI extends ApiClient` with `{ accountScoped: true }` and post snake_case bodies.
+- Enforced by ESLint 8 (`.eslintrc.js`: airbnb-base, vue, prettier, vue-i18n) + Prettier (`.prettierrc`), run by lint-staged in `.husky/pre-commit`.
 
-### 11. Pre-commit autofix
+### 11. Deterministic tests with injected mocks
 
-- Fixes run before each commit. `.husky/pre-commit` runs `lint-staged` (ESLint/Prettier), then `bundle exec rubocop --force-exclusion -a` on staged `.rb` files and re-stages them.
-- `.husky/pre-push` → `bin/validate_push` blocks pushes to `master` and `develop`.
-- `.editorconfig` sets LF, UTF-8, 2-space indent and a final newline.
+- LLM and embedding calls in specs use `ScanSolo::TestMode::MockLlmProvider` / `MockEmbeddingProvider`. HTTP is blocked with webmock (`stub_request` in `pipeline_opportunities_create_spec.rb`).
+- Credentials are stubbed via `allow(Rails.application.credentials).to receive(:dig)` (`spec/requests/webhooks/scan_solo/make_spec.rb`).
 
 ## Related documents
 
-- [`architecture.md`](architecture.md): where each layer lives
-- [`domain_rules.md`](domain_rules.md): the rules these single-writer services enforce
-- [`tech_stack.md`](tech_stack.md): lint/test tool versions
+- [`tech_stack.md`](tech_stack.md) — lint/test tool versions
+- [`architecture.md`](architecture.md) — layer responsibilities
+- [`domain_rules.md`](domain_rules.md) — the rules these patterns implement

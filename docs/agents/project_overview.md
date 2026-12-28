@@ -6,49 +6,46 @@
 
 ### Purpose
 
-ScanSolo AI Agent System runs ScanSolo's WhatsApp sales operation on a Chatwoot Community 4.17.1 fork. An AI agent qualifies leads, a commercial Kanban tracks them, quote and proposal emails go out, and follow-up cadences send approved Meta templates (README `# ScanSolo AI Agent System`, `package.json` version `4.17.1`).
+ScanSolo AI Agent System runs ScanSolo's WhatsApp sales operation on a Chatwoot Community Edition base: it answers leads with an AI agent, tracks them in a commercial pipeline, sends follow-ups, and generates proposals (README.md).
 
 ### Business problem
 
-- Without it, the lead qualification state does not exist. `ScanSolo::LeadState` holds `intent`, required fields (`confirmado`/`inferido`/`faltante`/`nao_informado`) and `next_action` per opportunity.
-- Without it, no step forwards a qualified lead to the commercial team. `ScanSolo::LeadState::CompletionService` enqueues `ScanSolo::QuoteRequestJob`, which emails the commercial recipient.
-- Without it, follow-ups to silent leads stop. `ScanSolo::CadenceDefinition` offsets and `ScanSolo::CadenceDueAttemptJob` (cron `*/5 * * * *`) send the templates.
-- Without it, the commercial pipeline is not visible. `ScanSolo::PipelineOpportunity` has 8 stages and drives the Kanban UI under `app/javascript/dashboard/routes/dashboard/scansolo/pipeline/`.
-- Without it, AI actions and proposal operations leave no audit trail. `ScanSolo::AuditEvent` is read-only once persisted and keyed by `correlation_id`.
+- Leads arrive over WhatsApp and the website with no single system covering AI replies, human handoff, pipeline and proposals (README.md "Product goal").
+- Follow-ups need deterministic timing with Meta-approved templates. Without the engine, no message goes out on a schedule (`ScanSolo::Cadence::*`, `config/schedule.yml` `scan_solo_cadence_due_attempt_job`).
+- The commercial team needs quote requests by e-mail and a way to parse the reply. Without them, proposals cannot be built (`ScanSolo::Quote::*`).
+- The README names the previous Lexus CRM implementation as a reference only, not a runtime dependency after cutover.
 
 ### Consumers and integrations
 
 | System | Role |
 |---|---|
-| Meta WhatsApp Cloud API (`Channel::Whatsapp`) | Inbound lead messages; outbound replies and approved templates (`ScanSolo::Messaging::NativeTemplateSender`) |
-| Agents/administrators (Vue dashboard) | Use the Kanban, Agent Center, Knowledge, Follow-ups, Proposals, Executions and Reports screens (`dashboard/routes/dashboard/scansolo/`) |
-| Commercial team (email inbox) | Receives quote requests and replies with a structured block (`ScanSolo::Quote::ResponseBlockParser`) |
-| LLM provider via RubyLLM 1.15.0 | AI turn replies (`ScanSolo::AiTurn::ModelInvoker`) and embeddings (`ScanSolo::Knowledge::EmbeddingService`) |
-| Make (make.com) | Remote proposal generate/send (`ScanSolo::Make::OutboundRequestService`); signed callbacks to `POST /webhooks/scan_solo/make` |
-| Gotenberg | Local `.docx`→PDF proposal rendering when `SCANSOLO_GOTENBERG_URL` is set (`ScanSolo::Proposal::GotenbergClient`) |
-| Lead email | Receives the proposal PDF (`ScanSolo::Proposal::DeliveryService`) |
+| Meta WhatsApp Cloud API | Lead inbox. Native Chatwoot `webhooks/whatsapp/:phone_number` route, `Channel::Whatsapp` |
+| Chatwoot dashboard (Vue 3) | Agent/admin UI. ScanSolo screens in `app/javascript/dashboard/routes/dashboard/scansolo/`, 15 `scansolo*.js` API clients |
+| Make (integromat) | Outbound proposal generate/send requests (`ScanSolo::Make::OutboundRequestService`). Signed callback to `POST /webhooks/scan_solo/make` |
+| Gotenberg 8.37.0 | Local PDF proposal generation when `SCANSOLO_GOTENBERG_URL` is set (`ScanSolo::Proposal::GotenbergClient`) |
+| LLM providers (OpenAI / Anthropic / Gemini) | AI turn model calls via `lib/llm` (`config/llm.yml`) |
+| Commercial e-mail inbox | Quote request e-mails and parsed replies (`ScanSolo::Quote::Mailbox`, `ScanSolo::QuoteReplyJob`) |
+| MinIO / S3 | ActiveStorage (`docker-compose.scansolo.yaml`) |
 
 ### Macro flow
 
-1. A lead message reaches a WhatsApp inbox. Chatwoot persists the `Message`, and `AsyncDispatcher` fires `message_created`.
-2. `ScanSolo::ConversationListener` checks `ScanSolo::Eligibility`: account flag, published+enabled config, inbox allowlist, no active bot.
-3. `ScanSolo::Pipeline::OpportunityBootstrapService` creates the opportunity (`novo_lead`) and its `LeadState`. A later message moves the opportunity to `em_contato` and interrupts the pending cadence.
-4. The listener applies the opt-out keyword check, then enqueues `ScanSolo::AiTurnJob`, which holds a per-conversation Redis mutex.
-5. `ScanSolo::AiTurn::TurnOrchestrator` assembles context and RAG, applies the input guardrail, calls the model up to 2 times, runs the registered actions, validates the output and sends the reply.
-6. Once all required fields are `confirmado`, the qualification completes. The stage moves to `qualificado` and `QuoteRequestJob` emails the commercial team.
-7. The commercial reply is parsed, `QuoteRequest` becomes `replied`, and `Proposal::GenerateService` creates a `ProposalVersion` with the local, Make or mock provider.
-8. The version moves to `awaiting_approval`. An administrator or commercial user approves it, the PDF goes to the lead by email, a WhatsApp notice follows, and the stage moves to `proposta_enviada`.
-9. The stage then moves to `negociacao` and on to `ganho` or `perdido` (terminal). Each stage change stops or re-enrolls cadences.
+1. A lead message reaches a WhatsApp inbox and Chatwoot persists it as a native `Message`.
+2. The `message_created` event reaches `ScanSolo::ConversationListener`, which reconciles delivery and routes quote replies before eligibility.
+3. `ScanSolo::Eligibility.for_message` checks 4 things: account flag, published+enabled config, inbox on the allowlist, no active bot.
+4. Incoming message, eligible: bootstrap the opportunity → move `novo_lead` to `em_contato` → interrupt the cadence → check opt-out keywords → enqueue `ScanSolo::AiTurnJob`.
+5. `ScanSolo::AiTurn::TurnOrchestrator` assembles context + RAG, runs the input guardrail and calls the model (max 2 attempts), then runs actions through `ScanSolo::Actions::Registry`, validates the output and sends the reply.
+6. Actions write lead state and qualification fields, move stages, escalate to commercial, hand off, or send cadence signals.
+7. A qualified lead gets a quote request e-mail to the commercial team. The parsed reply feeds proposal generation (Local/Gotenberg or Make).
+8. Proposal approval → e-mail delivery to the lead + WhatsApp notice. Stages end at `ganho`/`perdido`.
 
 ### Out of scope
 
-- Code under `enterprise/` has a separate proprietary LICENSE. The README forbids copying it into ScanSolo, and CI (`run_foss_spec.yml`) deletes `enterprise/` before the backend specs.
-- The README treats the previous Lexus CRM as a reference only, not a runtime dependency after cutover.
-- Proposal values are never set by validations or callbacks. The commercial reply provides them, and the provider callback writes them (`ScanSolo::ProposalVersion` header comment).
+- Copying code from `enterprise/` (proprietary license). The README licensing boundary says ScanSolo code must be built on Community/MIT behavior.
+- Lexus CRM at runtime after cutover (README.md).
 
 ## Related documents
 
-- [`architecture.md`](architecture.md): layers, directory layout, async flows
-- [`domain_rules.md`](domain_rules.md): stage, lead-state, cadence and proposal rules
-- [`api_contracts.md`](api_contracts.md): ScanSolo HTTP endpoints and Make webhook
-- [`data_model.md`](data_model.md): `scan_solo_*` tables and invariants
+- [`architecture.md`](architecture.md) — layout, layers, async flows
+- [`domain_rules.md`](domain_rules.md) — pipeline, cadence, escalation, proposal rules
+- [`api_contracts.md`](api_contracts.md) — ScanSolo HTTP endpoints and Make callback
+- [`tech_stack.md`](tech_stack.md) — languages, frameworks, test tooling

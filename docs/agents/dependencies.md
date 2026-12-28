@@ -8,40 +8,41 @@
 
 | Service | Purpose |
 |---|---|
-| Meta WhatsApp Cloud API | Lead conversations and approved template sends (`Channel::Whatsapp`, `ScanSolo::Messaging::NativeTemplateSender`) |
-| LLM provider (via `ruby_llm` 1.15.0) | AI turn completions (`AiTurn::ModelInvoker`) and 1536-dim embeddings (`Knowledge::EmbeddingService`); model config in `config/llm.yml` and `config/llm_models.json` |
-| Make (make.com) | Remote proposal generate/send (`Make::OutboundRequestService`, `HTTParty`); signed callbacks to `/webhooks/scan_solo/make`; credentials `scan_solo.make.{scenario_url,secret,inbound_signing_secret}` |
-| Gotenberg | `.docx`→PDF rendering in local proposal mode (`Proposal::GotenbergClient`, env `SCANSOLO_GOTENBERG_URL`, `gotenberg` service in `docker-compose.scansolo.yaml`) |
-| SMTP / inbound email | Quote request, update and correction emails; proposal email to the lead; ActionMailbox inbound (`SMTP_*`, `RAILS_INBOUND_EMAIL_*`, `MAILER_*` env) |
-| Object storage (S3-compatible) | ActiveStorage for proposal PDFs, `.docx` templates and knowledge uploads (`aws-sdk-s3`; `minio` in the ScanSolo compose; `S3_BUCKET_NAME`, `STORAGE_*` env) |
-| Firecrawl | Upstream Captain page fetching only (`enterprise/app/services/firecrawl/`, `firecrawl-sdk ~> 1.0`); not used by `app/services/scan_solo/` |
-| Upstream channel APIs | Facebook, Instagram, Twilio, LINE, Slack, Gmail, Shopify, Stripe (Chatwoot gems; `FB_*`, `TWITTER_*`, `SLACK_*`, `STRIPE_*` env) |
+| Meta WhatsApp Cloud API | Lead conversations and approved templates for cadence (`ScanSolo::Messaging::NativeTemplateSender`) |
+| Make (integromat) | Proposal generate/send scenarios; signed callbacks (`credentials.scan_solo.make.{scenario_url,secret,inbound_signing_secret}`) |
+| Gotenberg 8.37.0 | Local proposal PDF rendering (`SCANSOLO_GOTENBERG_URL`, `docker-compose.scansolo.yaml`) |
+| LLM providers (OpenAI, Anthropic, Gemini) | AI turn completions and embeddings (`config/llm.yml`, `lib/llm`, ruby_llm >= 1.14.1, ruby-openai, ai-agents >= 0.12.0) |
+| SMTP / inbound e-mail | Quote request e-mail, proposal delivery, ActionMailbox ingress (`SMTP_*`, `RAILS_INBOUND_EMAIL_SERVICE`, `MAILER_INBOUND_EMAIL_DOMAIN`) |
+| MinIO / S3 | ActiveStorage: `ProposalVersion#document`, `ProposalTemplate#file`, `KnowledgeSource#file` (`ACTIVE_STORAGE_SERVICE`, `STORAGE_ACCESS_KEY_ID`, `S3_BUCKET_NAME`) |
+| Caddy | TLS reverse proxy for `SCANSOLO_DOMAIN` (`docker-compose.scansolo.yaml`) |
+| Native Chatwoot channels | Facebook, Instagram, Telegram, Line, Twilio, Slack, etc. (facebook-messenger, koala, line-bot-api, twilio-ruby, slack-ruby-client) |
+| Stripe | Billing (stripe ~> 18.0, `STRIPE_SECRET_KEY`), upstream Chatwoot |
 
 ### Internal libraries
 
 | Package | Role |
 |---|---|
-| `lib/custom_exceptions/scan_solo.rb` | ScanSolo exception classes with `code`, mapped to 403/422 |
-| `lib/llm` (RubyLLM wrapper, `Llm::FeatureRouter`) | Shared LLM/embedding entry used by the ScanSolo AI turn and knowledge |
-| `config/initializers/scansolo_constants.rb` | `PIPELINE_STALE_THRESHOLD` 48h, `AI_TURN_MODEL_TIMEOUT` 45s, `AI_TURN_MODEL_MAX_RETRIES` 1, `AI_TURN_LOCK_TTL` 3min, `AI_TURN_STALE_THRESHOLD` 10min |
-| `config/initializers/scansolo_log_redaction.rb` | ScanSolo log redaction |
-| `rubocop/` custom cops | `UseFromEmail`, `CustomCopLocation`, `Chatwoot/AttachmentDownload`, `Style/OneClassPerFile` |
-| `enterprise/` overlay | Proprietary extensions loaded through `prepend_mod_with`/`include_mod_with`; removed in FOSS CI |
+| `lib/custom_exceptions/scan_solo.rb` | ScanSolo error classes mapped to 403/422 |
+| `lib/llm/` | Provider-agnostic LLM client used by AI turns |
+| `lib/integrations/`, `lib/captain/`, `lib/events/`, `lib/filters/` | Chatwoot shared libs (integrations, Captain AI, event names, filters) |
+| `rubocop/` | Custom RuboCop cops loaded by `.rubocop.yml` |
+| `enterprise/` | Chatwoot EE overlay (`prepend_mod_with` / `include_mod_with`), separate license; removed in the CI FOSS run (`run_foss_spec.yml`) |
+| `app/javascript/design-system`, `app/javascript/shared` | First-party Vue component library and shared composables |
 
 ### Shared infrastructure
 
-| Component | Usage |
+| Infra | Usage |
 |---|---|
-| PostgreSQL + pgvector | Primary store; `scan_solo_knowledge_chunks.embedding vector(1536)` via `neighbor` 0.2.3 |
-| Redis | Sidekiq backend, AI turn mutex, Rack::Attack counters, ActionCable (`REDIS_URL`, `REDIS_SENTINELS`) |
-| Sidekiq 7.3.10 + sidekiq-cron | Queues `critical high medium default mailers low scheduled_jobs …` (`config/sidekiq.yml`); 3 ScanSolo cron jobs (`config/schedule.yml`) |
-| ActionCable | Realtime dashboard updates (`config/cable.yml`) |
-| Rack::Attack | ScanSolo throttles: Make callback 60/min, knowledge writes 20/min, retrieval tests 30/min, publish 10/min |
-| Observability | `sentry-*`, `datadog`, `elastic-apm`, `newrelic_rpm`, `scout_apm`, `opentelemetry-*`, `lograge` (Gemfile); `@sentry/vue` frontend |
-| Deployment stack | `docker-compose.scansolo.yaml`: rails, sidekiq, postgres, redis, gotenberg, minio, reverse-proxy (caddy), backup |
+| PostgreSQL 16 + pgvector | Primary store; `vector(1536)` knowledge embeddings |
+| Redis | Sidekiq backend, AI turn mutex (`SCANSOLO::AI_TURN::CONVERSATION::<id>`), Rack::Attack, ActionCable (`config/cable.yml`) |
+| Sidekiq 7.3 + sidekiq-cron | Queues `critical, high, medium, default, mailers, low, scheduled_jobs, ...` (`config/sidekiq.yml`); 3 ScanSolo crons in `config/schedule.yml` |
+| Wisper | Event bus; `ScanSolo::ConversationListener` subscribes to `message_created` / `message_updated` |
+| Rack::Attack | `RATE_LIMIT_SCANSOLO_MAKE_CALLBACK` (60), `_KNOWLEDGE_WRITES` (20), `_RETRIEVAL_TESTS` (30), `_PUBLISH` (10) per minute |
+| Observability | sentry-ruby/@sentry/vue, datadog, newrelic_rpm, scout_apm, elastic-apm, opentelemetry (Gemfile) |
+| Backup container | `backup` service in `docker-compose.scansolo.yaml` |
 
 ## Related documents
 
-- [`tech_stack.md`](tech_stack.md): versions and tooling
-- [`architecture.md`](architecture.md): integration points per layer
-- [`project_overview.md`](project_overview.md): consumers and macro flow
+- [`tech_stack.md`](tech_stack.md) — versions and test tooling
+- [`architecture.md`](architecture.md) — integration points per layer
+- [`data_model.md`](data_model.md) — storage engines

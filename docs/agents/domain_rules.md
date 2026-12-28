@@ -6,249 +6,189 @@
 
 ### Overview
 
-- **Eligibility**: whether ScanSolo acts on an account/inbox at all.
-- **Opportunity**: one per conversation, holding an 8-stage commercial pipeline and a lead source.
-- **Lead state**: per-opportunity qualification, made of intent, required fields, next action and collection mode.
-- **AI turn**: one guarded model invocation per inbound message, plus registered actions.
-- **Commercial escalation**: the application-side gate that decides when the commercial contact ("Artur") link `wa.me` is delivered; e-mail first.
-- **Agent actions**: a closed registry with classification, schema, idempotency and confirmation gate.
-- **Cadence**: deterministic follow-up templates by stage, with a sending window and precheck.
-- **Handoff**: AI vs human control of a conversation.
-- **Opt-out**: a contact-level marker that blocks cadences.
-- **Quote request**: an email to the commercial team and a parsed reply.
-- **Proposal**: versioned generation, approval, delivery and retry/dead-letter.
-- **Make callback**: a signed, schema-validated inbound trust boundary.
+- **Eligibility**: whether ScanSolo touches an account/inbox at all.
+- **Pipeline opportunity**: 1 per conversation, 8 stages, lead source, commercial escalation.
+- **Conversation control state**: AI vs human ownership (`ai_active` … `closed`).
+- **Lead state**: intent, next action, qualification fields with status, collection mode.
+- **AI turn**: guarded model call that produces a reply + actions, max 2 attempts.
+- **Actions**: registry of side effects the model can request, `automatic` or `requires_confirmation`.
+- **Cadence**: deterministic follow-ups on approved templates inside a sending window.
+- **Quote request**: e-mail to the commercial team plus parsing of the reply block.
+- **Proposal**: versions generated locally (Gotenberg) or by Make, then approval, delivery and retry.
+- **Opt-out**: exact keyword match stops outreach.
 
 ### Eligibility gate
 
-- `ScanSolo::Eligibility.for_inbox` (`app/services/scan_solo/eligibility.rb`) checks the following in order and returns the 1st failure:
+`ScanSolo::Eligibility.for_inbox` checks in order and returns the first failure:
 
-| Check | Reason |
+| Check | Reason when false |
 |---|---|
-| `account.scansolo_enabled?` false (`scansolo_feature_flags` bit 1) | `scansolo_disabled` |
-| No published config or `enabled` false | `config_unavailable` |
-| Inbox not in `allowed_inbox_ids` or in another account | `inbox_not_allowlisted` |
-| `inbox.active_bot?` | `inbox_has_active_bot` |
+| `account.scansolo_enabled?` | `scansolo_disabled` |
+| `AiAgentConfig.published_for(account)&.enabled?` | `config_unavailable` |
+| inbox belongs to account and is in `config.allowed_inbox_ids` | `inbox_not_allowlisted` |
+| `!inbox.active_bot?` | `inbox_has_active_bot` |
 
-- The same definition serves `ConversationListener`, `TurnOrchestrator` (rechecked under lock) and `Cadence::AttemptPrecheck`.
-- `AiAgentConfig.published_for(account)` reads the draft row's `published_version`. Editing the draft never affects live turns until `PublishService` swaps the pointer.
+- Classified once in `ScanSolo::ConversationListener#message_created`, before any write or enqueue.
+- Delivery reconciliation and quote-reply routing run **before** the gate.
+- API side: `ScanSolo::BaseController#ensure_scansolo_enabled` returns 404 when the flag is off, ahead of authentication.
 
 ### Pipeline stages and transitions
 
-- `ScanSolo::PipelineOpportunity` `enum stage`: `novo_lead 0`, `em_contato 1`, `em_qualificacao 2`, `qualificado 3`, `proposta_enviada 4`, `negociacao 5`, `ganho 6`, `perdido 7`.
-- `ScanSolo::Pipeline::StageTransitionService` is the only writer, and it records a `PipelineStageEvent`.
+- Stages (`ScanSolo::PipelineOpportunity` enum): `novo_lead 0, em_contato 1, em_qualificacao 2, qualificado 3, proposta_enviada 4, negociacao 5, ganho 6, perdido 7`.
+- `ScanSolo::Pipeline::StageTransitionService` is the only path that changes the stage. Each transition writes a `PipelineStageEvent` in the same transaction.
 
-| Current stage | Target | Outcome |
-|---|---|---|
-| any | unknown stage | 422 `stage must be one of …` |
-| `ganho` / `perdido` | any | 422 `opportunity stage is terminal` |
-| any non-terminal | `negociacao`, `authorized: false` | 422 `negociacao requires an explicit authorized action` |
-| any non-terminal | `negociacao`, `authorized: true` (API) | allowed |
-| any non-terminal | other valid stage | allowed |
+| Condition | Outcome |
+|---|---|
+| target not in `stages` | 422, `stage must be one of ...` |
+| current stage `ganho`/`perdido` | 422, `opportunity stage is terminal` |
+| target `negociacao` and `authorized: false` | 422, `negociacao requires an explicit authorized action` |
+| target `ganho`/`perdido` | clears `escalated_to_commercial_at`, `escalation_reason`; cadence trigger `won`/`lost` |
+| any other valid target | cadence trigger `stage_changed` |
+| after every transition | `StopRecalculatePolicy.call` then `StageEntryEnroller.call` |
 
-- After the transition, `StopRecalculatePolicy` runs with trigger `won` (ganho), `lost` (perdido) or `stage_changed`, then `Cadence::StageEntryEnroller`.
-- Automatic moves:
-  - `InboundMessageTransitionRule` moves `novo_lead` to `em_contato` on the 1st inbound message after creation, once per opportunity.
-  - `LeadState::CompletionService` follows `STAGE_PATH`: `novo_lead`/`em_contato` go to `em_qualificacao` then `qualificado`, and `em_qualificacao` goes to `qualificado`. An opportunity at or past `qualificado` keeps its stage.
-- API idempotency: `PipelineOpportunitiesController#stage_transitions` treats the same target+actor within 5s as a replay.
-- To extend, add the stage to `enum stage` and decide its membership in `TERMINAL_STAGES` / `GUARDED_STAGES` / `CadenceDefinition` stages.
+- To extend: add the stage to the enum and, when needed, to `TERMINAL_STAGES` / `GUARDED_STAGES` / `CADENCE_TRIGGERS`.
+- API replay: the same `(opportunity, target_stage, actor)` within 5 s is treated as idempotent (`STAGE_TRANSITION_IDEMPOTENCY_WINDOW`).
 
-### Lead source
+### Novo Lead to Em Contato
 
-- `ScanSolo::Pipeline::LeadSourceClassifier` reads the 1st public incoming/outgoing message: incoming gives `website`, outgoing by `User` gives `manual`, anything else gives `nil` ("Não informada").
+- `ScanSolo::Pipeline::InboundMessageTransitionRule`: on the first incoming message while the stage is `novo_lead`, move to `em_contato`. Runs once per opportunity because later messages find a different stage.
+
+### Lead source classification
+
+`ScanSolo::Pipeline::LeadSourceClassifier` reads the first public incoming/outgoing message:
+
+| First message | `lead_source` |
+|---|---|
+| incoming | `website` |
+| outgoing with `sender_type == 'User'` | `manual` |
+| bot/campaign/automation/none | `nil` ("Não informada") |
+
 - DB check constraint `lead_source IN ('website','manual')`.
 
-### Manual lead creation
+### Commercial escalation gate
 
-- `ScanSolo::Pipeline::ManualLeadService::INITIAL_STAGES` = `novo_lead em_contato em_qualificacao qualificado perdido`. `proposta_enviada`/`negociacao`/`ganho` are refused.
-- The controller validates first: `name` required, `phone_number` E.164 (`/\A\+[1-9]\d{1,14}\z/`), optional email, and the owner must be an account user. The inbox must be an allowlisted `Channel::Whatsapp`, and `inbox_id` may be omitted only when exactly 1 exists.
-- Contact, Conversation and Opportunity are created in 1 transaction under an account+phone advisory lock. `novo_lead` sends the manual initial template, and cadence step 1 is recorded `skipped`.
+`ScanSolo::Commercial::EscalationGate.decide` (pure: no writes, no LLM, no HTTP):
 
-### Lead state and qualification completion
+| commercial_request | stage in `qualificado/proposta_enviada/negociacao` | quote sent (`quote_request.sent_at`) | `email_redirect_count` | Result |
+|---|---|---|---|---|
+| false | — | — | — | `:none` |
+| true | no | — | — | `:etapa_nao_qualificada` |
+| true | yes | no | — | `:orcamento_nao_enviado` |
+| true | yes | yes | 0 | `:primeiro_pedido_email` |
+| true | yes | yes | >0 | `:approved` |
 
-- `ScanSolo::LeadState`: `INTENTS` (10 values), `NEXT_ACTIONS`, `FIELD_STATUSES` (`confirmado inferido faltante nao_informado`), `COLLECTION_MODES` (`em_bloco progressiva`). History lives in append-only `LeadStateEvent`.
-- `DEFAULT_NEXT_ACTION_BY_INTENT`:
+- `previously_escalated` is an input but does not change the result.
+- "Escalated" is defined as `escalated_to_commercial_at.present? && !ganho? && !perdido?` (`PipelineOpportunity#escalated_to_commercial?`).
+- `ESCALATION_REASONS`: `duvida_sem_resposta sem_informacao_base negociacao duvida_proposta assunto_orcamento pedido_humano`.
+- `ScanSolo::Commercial::Rules`: phone `E164_PHONE_REGEXP = /\A\+[1-9]\d{1,14}\z/`. The internal name `/luciano/i` (accents ignored) must never reach the lead.
+- To extend: add a branch in `decide` and a symbol handled by `ScanSolo::Commercial::EscalationService`.
 
-| Intent | Default next action |
+### Conversation control and handoff
+
+- `ScanSolo::ConversationExtension#ai_control_state`: `ai_active 0, handoff_requested 1, awaiting_human 2, human_active 3, paused 4, closed 5`.
+- `ScanSolo::Handoff::TakeoverService` routes through `HandoffService` first (writes a private note), sets `human_active`, and pauses cadence (`StopRecalculatePolicy.handle_takeover`). Calling it again while `human_active` does nothing.
+- Implicit takeover: a manual non-private outgoing reply by a `User` with no `scansolo_origin` (`ConversationListener`, reason `Resposta humana na conversa`).
+- `ScanSolo::Handoff::ReturnToAiService` hands control back to the AI. `Cadence::ResumeOnReturnService` shifts the paused schedule by the paused duration.
+
+### Lead state and qualification
+
+- 1 `ScanSolo::LeadState` per opportunity, created in `after_create` (`LeadState::InitializeService`). Writes go only through `ScanSolo::LeadState::Writer`.
+- `INTENTS`: `orcamento avaliacao_tecnica convite_cotacao envio_documentos duvida verificar_capacidade localizar_rede visita acompanhar_proposta outro`.
+- `FIELD_STATUSES`: `confirmado inferido faltante nao_informado`. `COLLECTION_MODES`: `em_bloco progressiva`.
+- `ScanSolo::Qualification::FieldResolver` decides whether a field is satisfied. The API shows `faltante`/`nao_informado` as `null`.
+
+| intent | default next_action |
 |---|---|
-| `orcamento`, `convite_cotacao` | `proposta` |
-| `avaliacao_tecnica`, `visita`, `localizar_rede` | `avaliacao_tecnica` |
-| `envio_documentos` | `solicitar_documentos` |
-| `acompanhar_proposta`, `duvida`, `verificar_capacidade`, `outro`, `nil` | `aguardar_cliente` |
+| orcamento, convite_cotacao | proposta |
+| avaliacao_tecnica, visita, localizar_rede | avaliacao_tecnica |
+| envio_documentos | solicitar_documentos |
+| acompanhar_proposta, duvida, verificar_capacidade, outro, nil | aguardar_cliente |
 
-- `LeadState::CompletionService` concludes when every required field is `confirmado`. `inferido` never counts, and an empty required list never concludes. On completion:
-  - `qualification_status` becomes `concluida` and never reopens.
-  - `next_action` becomes `proposta`.
-  - The service records the audit event `lead_state.qualification_completed`.
-  - `QuoteRequestJob` is enqueued after commit.
+### AI turn
 
-### AI turn pipeline
+- `ScanSolo::AiTurnJob` (queue `medium`) holds the Redis mutex `SCANSOLO::AI_TURN::CONVERSATION::<id>`. Turns of one conversation never overlap. A job that finds the lock taken is retried every 5 s.
+- `ScanSolo::AiTurn::TurnOrchestrator`: `MAX_ATTEMPTS = 2`. Each attempt makes 1 model call outside locks, then takes the `ConversationExtension` row lock and rechecks eligibility, `ai_active`, no human reply since the trigger, trigger still the latest incoming, and turn still `pending`.
+- A regenerable `OutputValidator` violation on attempt 1 → regenerate once. A 2nd rejection → fallback reply with the last actions. Only a blocked fallback fails the turn with 0 messages.
+- An action exception rolls back the whole turn (all-or-nothing). `invocation_status`: `pending suppressed succeeded failed`.
+- `ScanSolo::StaleTurnSweeperJob` (every 5 min) fails turns left `pending` past `ScanSolo::AI_TURN_STALE_THRESHOLD`.
+- Constants (`config/initializers/scansolo_constants.rb`): `AI_TURN_MODEL_TIMEOUT = 45.seconds`, `AI_TURN_MODEL_MAX_RETRIES = 1`, `AI_TURN_LOCK_TTL = 3.minutes`, `AI_TURN_STALE_THRESHOLD = 10.minutes`, `PIPELINE_STALE_THRESHOLD = 48.hours`.
 
-- `ScanSolo::AiTurnJob` holds the Redis mutex `SCANSOLO::AI_TURN::CONVERSATION::<id>` with TTL `AI_TURN_LOCK_TTL` 3min. When the lock is taken it re-enqueues every 5s.
-- `TurnOrchestrator` runs `MAX_ATTEMPTS = 2`. Each attempt rechecks the following under the `ConversationExtension` row lock:
-  - eligibility;
-  - `ai_active`;
-  - no human reply since the trigger;
-  - the trigger is still the latest incoming message;
-  - the turn is still `pending`.
-- Output violations in `REGENERABLE_VIOLATIONS` get 1 regeneration. Otherwise the fallback runs a fixed reply. Any action exception rolls the whole turn back to `failed`.
-- `AiTurn.invocation_status`: `pending suppressed succeeded failed`. `StaleTurnSweeperJob` fails turns still `pending` after 10min (`stale_pending`).
-- `InputGuardrail` flags `forbidden_subjects` substring hits. Allowed actions are `ALL_ACTIONS` minus `proposal_approve`, `proposal_send` and `proposal_generate`.
+### Action registry and confirmation
 
-### Commercial escalation (escalação filtrada)
+`ScanSolo::Actions::Registry::HANDLERS` → `ScanSolo::Actions::Executor` (schema validation, idempotency, confirmation, audit):
 
-- Commercial request of the turn: the model called `escalate_to_commercial` (any `reason` ∈ `PipelineOpportunity::ESCALATION_REASONS`) or `lead_state_update` with `negotiation_requested: true`. The prompt tells the model to signal it in any stage; the decision is the application's (0 extra LLM calls).
-- The 3 paths that may write the mark — `Actions::EscalateToCommercialAction`, `Negotiation::RequestService` (with a published number) and `AttemptRunner#escalate_negotiation!` — all go through `Commercial::EscalationService`, the sole writer of `escalated_to_commercial_at`, `escalation_reason` and `email_redirect_count`.
-- Gate: `Commercial::EscalationGate.decide(stage:, quote_sent:, email_redirect_count:, commercial_request:, previously_escalated:)` — pure, deterministic, evaluated in this order:
-
-| # | Condition | Decision | Counter |
-|---|---|---|---|
-| 1 | no commercial request | `:none` | — |
-| 2 | stage ∉ `QUALIFIED_STAGES` (`qualificado proposta_enviada negociacao`) | `:etapa_nao_qualificada` | unchanged |
-| 3 | no `QuoteRequest` with `sent_at` (`EscalationGate.quote_sent?`) | `:orcamento_nao_enviado` | unchanged |
-| 4 | `email_redirect_count` = 0 | `:primeiro_pedido_email` | +1 |
-| 5 | else (insistence) | `:approved` | unchanged |
-
-- `previously_escalated` never changes the decision: after the link, every new commercial request is an explicit one and is a real escalation again (mark overwritten, 1 new audit, link resent once, no new notice).
-- One decision per turn: under `opportunity.lock!`, a 2nd call with the same `correlation_id` returns the decision already recorded (`commercial.escalated` or `commercial.escalation_refused`), so a counter just incremented is never read as insistence. Everything runs in the attempt savepoint: a blocked attempt rolls back mark, counter and audits.
-- Approved: mark + 1 audit `commercial.escalated`; the commercial notice (`Notifications::Publisher`, event `commercial.escalated`) goes after commit only on the first escalation of the opportunity.
-- Refused (CT-01): 1 audit `commercial.escalation_refused` (payload `refusal`, `stage`, `email_redirect_count`, `reason`, `conversation_id`, `message_id`, no phone); no publication; never raises. The action result is `{ escalated: false, refusal: "etapa_nao_qualificada" | "orcamento_nao_enviado" | "primeiro_pedido_email", email_redirect_count: <int> }`; approved keeps `{ escalated: true, reason:, escalated_at: }`.
-- Reply by decision (`AttemptRunner#apply_commercial_outcome!`, read from the turn's audits):
-
-| Decision | Reply |
+| action_id | classification |
 |---|---|
-| `approved` | `scan_solo.negotiation.escalation_reply` (link placeholder + published `quote_recipient_email`) |
-| `etapa_nao_qualificada` | model reply if it carries the published e-mail and asks the eligible field(s); else `scan_solo.commercial.email_first.before_qualified_ask` (next eligible field(s)) or `before_qualified`; `quote_pending` when the attempt just concluded the qualification |
-| `orcamento_nao_enviado` | `scan_solo.commercial.email_first.quote_pending` |
-| `primeiro_pedido_email` | `scan_solo.commercial.email_first.quote_sent` |
+| qualification_field, stage_transition, private_note, cadence_signal, human_handoff, lead_state_update, escalate_to_commercial, proposal_generate | automatic |
+| proposal_approve, proposal_send | requires_confirmation |
 
-- Conditioned link: `{{LINK_ARTUR}}` becomes `Commercial::WhatsappLink` (published number only) once, and only when the attempt's decision is `approved`; otherwise every placeholder is removed. Courtesy turns ("ok", "obrigado") after the link carry no request, so the link is not resent.
-- External text names the commercial contact only as "Artur"; the internal name (`Commercial::Rules::INTERNAL_NAME_PATTERN`) is blocked by the validator.
-- No mark, no defer: an opportunity redirected by e-mail keeps its cadence (`AttemptPrecheck` defers `commercial_escalated` only with the mark). `Reports::CommercialStatus` returns `escalado_wa` only for opportunities escalated by the gate.
-
-### Output validator
-
-- `AiTurn::OutputValidator` checks the reply in this order of disclosure rules: `restricted_information`, `internal_name`, `unpublished_contact` (a `wa.me`/`api.whatsapp.com` link or phone other than the published commercial link and `allowed_phone_numbers`), then `commercial_link_not_allowed`; then the qualification rules (`qualification_closed`, `confirmed_field_question`, `field_not_missing`, `question_limit`, `bulk_out_of_scope`, `bulk_incomplete`).
-- `commercial_link_not_allowed`: the published commercial link appears without an approved escalation in the attempt (`escalation_approved: false`), or more than once with it. It is in `REGENERABLE_VIOLATIONS` (1 regeneration with `PromptBuilder::VIOLATION_INSTRUCTIONS['commercial_link_not_allowed']`, then the fixed fallback reply). The `AttemptRunner` always passes `commercial_link` when the number is published, plus `escalation_approved`.
-
-### Negotiation routing
-
-- `Negotiation::RequestService` is the only automatic path to `negociacao`: from `proposta_enviada` it moves to `negociacao` and records `negotiation.requested` regardless of the gate.
-- With a published commercial number it hands the request to `Commercial::EscalationService`. Refused: no mark, no link, no notice and no `negotiation.requested` publication; the reply follows the refusal (`quote_sent` with the quote sent and the counter at 0, which becomes 1). Approved: mark + notice on the first escalation, reply `escalation_reply`.
-- Without a published number: no gate, no mark; the standard negotiation reply and the `negotiation.requested` notification after commit, as before.
-
-### Agent actions
-
-- `ScanSolo::Actions::Registry::HANDLERS` contains `qualification_field`, `stage_transition`, `private_note`, `proposal_generate`, `proposal_approve`, `proposal_send`, `cadence_signal`, `human_handoff`, `lead_state_update` and `escalate_to_commercial` (only offered with a published commercial number; it signals the request, `Commercial::EscalationService` decides).
-- `AgentAction.classification`: `read_only`, `automatic`, `requires_confirmation`, `disabled`.
-- `Actions::Executor` applies these guards:
-  - Closed JSON schemas (`additionalProperties: false`) reject unknown params.
-  - `idempotency_key` is unique, so a repeat never re-runs an executed side effect.
-  - `ConfirmationGate.blocked?`: a `requires_confirmation` action stays `pending` until called again with `confirmed: true`.
+- `ConfirmationGate.blocked?` = `requires_confirmation? && !confirmed`. A blocked execution stays `pending`. Replaying the same idempotency key with `confirmed: true` releases it.
+- `human_handoff` and `proposal_generate` are never offered to the model. They stay registered for audit resolution.
+- To extend: add the class with `CLASSIFICATION` + `SCHEMA` to `HANDLERS` and to `InputGuardrail::ALL_ACTIONS`.
 
 ### Cadence engine
 
-- `CadenceDefinition`: `offsets` is an array of hours from enrollment, versioned per stage. The template reference is `scansolo_cadence_<stage>_v<version>_step<n>`.
-- `StageEntryEnroller` enrolls only `novo_lead em_contato em_qualificacao proposta_enviada` and skips opted-out contacts. A missing active definition is reported loudly.
-- `SendingWindow` allows sends 09:00–20:00 `America/Sao_Paulo` on any day. `next_in_window` returns today 09:00 or tomorrow 09:00.
-- `AttemptPrecheck` order (under the attempt row lock in `CadenceDueAttemptJob`):
+- Sending window: 09:00–20:00 `America/Sao_Paulo`, every day (`ScanSolo::Cadence::SendingWindow`). Outside it, wait until the next 09:00.
+- `ScanSolo::CadenceDueAttemptJob` runs every 5 min (`config/schedule.yml`).
+- Template stages (`TemplateMapping::STAGES`): `novo_lead em_contato em_qualificacao proposta_enviada`. `CadenceDefinition` offsets look like `[2, 24, 48, 96]` (spec fixture).
 
-| # | Condition | Decision / reason |
-|---|---|---|
-| 0 | `scansolo_enabled?` false | defer `scansolo_disabled` |
-| 1 | contact opted out | cancel `opt_out` |
-| 2 | conversation resolved | cancel `conversation_resolved` |
-| 3 | eligibility fails | defer `<eligibility reason>` |
-| 3b | `ConversationExtension` not `ai_active` | defer `human_controlled` |
-| 3c | opportunity `escalated_to_commercial?` (mark set, not `ganho`/`perdido`) | defer `commercial_escalated` |
-| 4 | template unavailable (`TemplateAvailabilityGuard`) | defer `<guard reason>` |
-| — | else | send |
+`ScanSolo::Cadence::StopRecalculatePolicy` triggers:
 
-- `StopRecalculatePolicy::TRIGGERS`: `stage_changed won lost opt_out manual_pause replacement handoff`. `manual_pause` and `handoff` pause the enrollments, every other trigger cancels them. Only `scheduled` attempts are touched.
-- `CadenceAttempt.result`: `scheduled sent skipped failed cancelled dispatched`. Terminal results are written once by `AttemptEvidenceRecorder`.
-- An inbound reply calls `Cadence::ReplyInterruptionService`. Return to AI calls `ResumeOnReturnService`, which shifts the schedule by the paused duration.
-
-### Handoff / AI control
-
-- `ConversationExtension.ai_control_state`: `ai_active handoff_requested awaiting_human human_active paused closed`.
-- `Handoff::TakeoverService` moves the state to `human_active` and is idempotent. It always creates the handoff note through `HandoffService` and pauses cadences. The `trigger` is `explicit` (API) or `human_reply`.
-- Implicit takeover: `ConversationListener#handle_outgoing` treats a non-private outgoing message by a `User` without `scansolo_origin` as a takeover, with reason `Resposta humana na conversa`.
-
-### Opt-out
-
-- `OptOut::KeywordMatcher` requires the whole message to equal a keyword after transliteration, lowercasing, punctuation strip and `squish`. `Parar!` matches `PARAR`, and a longer phrase does not match.
-- `OptOut::MarkService` sets `ContactExtension.opted_out` with source `keyword`, and the stop trigger is `opt_out`. `OptOut::ClearService` is the only reset path (admin only).
-
-### Quote request and reply
-
-- One `QuoteRequest` per opportunity (unique `opportunity_id`). `status`: `awaiting_reply correction_requested replied handled_manually`. `open?` is true for `awaiting_reply` or `correction_requested`.
-- `ResponseBlockParser` is deterministic and makes no LLM call.
-  - `REQUIRED = total_value schedule scope payment_terms`.
-  - `total_value` is a BRL format such as `R$ 1.234,56` and must be > 0.
-  - It reads the 1st block that has a filled label.
-- `ReplyProcessor` outcomes:
-
-| Reply context | Outcome |
+| trigger | effect |
 |---|---|
-| Lead proposal thread | `Proposal::LeadEmailReplyService` |
-| Negotiation notification thread | ignored |
-| Thread without request | `QuoteReply` `unmatched` (pending manual link) |
-| Request already `replied` / `handled_manually` | `QuoteReply` `late_reply` |
-| Valid block | `replied` → generation after commit |
-| Invalid block | `correction_requested` → correction email |
+| manual_pause, handoff | `LifecycleService.pause_all_for_opportunity!` |
+| stage_changed, won, lost, opt_out, replacement | `LifecycleService.cancel_all_for_opportunity!` |
+| unknown | `ArgumentError` |
 
-- `QuoteRequestUpdate`: 1 update email per (request, `version_digest`).
+- Only `scheduled` attempts are touched. Sent attempts are never changed.
+- An inbound reply interrupts the pending attempt (`Cadence::ReplyInterruptionService`) before the AI turn runs.
 
-### Proposal versions
+### Opt-out keywords
 
-- `ProposalVersion.status`: `generating 0`, `generated 1` (legacy), `approved 2`, `sent 3`, `failed 4`, `awaiting_approval 5`, `rejected 6`.
-- 1 current version per proposal (partial unique index `is_current = true`). At most 1 non-terminal version (`generating awaiting_approval approved`) per quote request.
-- `QuoteRequest#generation_open?` allows a new version only when every previous version is `rejected`.
-- `proposal_number` = `SS-<year>-<id 6 digits>`.
-- `approval_required?` is true when no published config exists or `require_proposal_approval` is set. Approval requires `lead_email_valid?`.
-- Provider selection (`Proposal::Integration.provider!`):
+- `ScanSolo::OptOut::KeywordMatcher` matches the **whole** message against `AiAgentConfig#opt_out_keywords` after normalization (transliterate, downcase, strip punctuation, squish). `Parar!` matches `PARAR`, but a phrase that only contains the keyword is left to the model (`cadence_signal` opt_out).
+- `OptOut::MarkService` → cadence trigger `opt_out`. `OptOut::ClearService` removes the mark via `DELETE .../contacts/:id/opt_out`.
 
-| Condition | Provider |
+### Quote request and reply parsing
+
+- `QuoteRequest#status`: `awaiting_reply correction_requested replied handled_manually`.
+- `ScanSolo::Quote::ResponseBlockParser` is deterministic (no LLM, no I/O). It tolerates case, accents and bold/bullet markers. `>` quote lines and "Em … escreveu:" / "On … wrote:" end a value. The first block with at least 1 filled label is used.
+- Service labels for the e-mail come from `config/scan_solo/quote_request_email.yml` (e.g. `GeoRadar`: `georadar`, `geo radar`, `gpr`).
+- An incoming message with an attachment or a map URL opens the quote update window (`Quote::UpdateScheduler`).
+- Unmatched or late replies become `QuoteReply` (`kind: unmatched|late_reply`, `status: pending|linked|discarded`).
+
+### Proposal lifecycle
+
+- `ProposalVersion#status`: `generating 0, generated 1, approved 2, sent 3, failed 4, awaiting_approval 5, rejected 6`. Non-terminal: `generating awaiting_approval approved`.
+- Provider choice (`ScanSolo::Proposal::Integration.provider!`): `SCANSOLO_GOTENBERG_URL` → `LocalProvider`. Else all Make credentials present → `MakeProvider`. Else test/dev → `MockProvider`. Else raise `ProposalIntegrationNotConfigured` (422 `proposal_integration_not_configured`).
+- Approval requires a valid lead e-mail (`PipelineOpportunity#lead_email_valid?`). Approve/reject/retry are allowed for `administrator?` or `commercial_user?` (`ScanSolo::ProposalPolicy`).
+
+`ScanSolo::Proposal::RetryPolicy`:
+
+| Failed version state | Retry path |
 |---|---|
-| `SCANSOLO_GOTENBERG_URL` present | `LocalProvider` |
-| Make credentials `scenario_url secret inbound_signing_secret` present | `MakeProvider` |
-| dev/test env | `MockProvider` |
-| else | raise `ProposalIntegrationNotConfigured` (422) |
-
-### Proposal retry and dead letter
-
-- `RetryPolicy::SAFE_RETRYABLE_REASONS`: `timeout network_error provider_unavailable provider_rejected template_unavailable template_render_failed`.
-
-| Failed version | Retry action |
-|---|---|
-| `approved_at` present | Redeliver email (`DeliveryService redeliver: true`) |
-| Reason in `ApprovalRequestService::REDOWNLOAD_REASONS` | Re-download PDF → `awaiting_approval` |
-| Safe reason, `retry_count` < 3 | Regenerate, new `generate_correlation_id` |
-| Safe reason, `retry_count` ≥ 3 (`DEAD_LETTER_RETRY_THRESHOLD`) | Requires `confirm_reprocess: true` |
-| Other reason | `UnsafeRetryError` (422) |
+| `approved_at` present (e-mail delivery failed) | `DeliveryService.call(redeliver: true)`, no Make request |
+| `failure_reason` in `ApprovalRequestService::REDOWNLOAD_REASONS` | `ApprovalRequestService.call(redownload: true)` |
+| `failure_reason` in `timeout network_error provider_unavailable provider_rejected template_unavailable template_render_failed` | regenerate on the same version with a new correlation id, `retry_count + 1` |
+| `retry_count >= MakeRequest::DEAD_LETTER_RETRY_THRESHOLD` (3) | requires `confirm_reprocess: true`, else `ReprocessConfirmationRequiredError` |
+| other | `UnsafeRetryError` |
 
 ### Make callback trust
 
-- `Make::CallbackVerifier` order:
-  1. HMAC-SHA256 of the raw body vs `X-Make-Signature` (`secure_compare`); failure gives `invalid_signature` (401).
-  2. JSON parse; failure gives `malformed_json`.
-  3. `SCHEMA` validation; failure gives `schema_invalid`.
-  4. `MakeRequest` match on `correlation_id`+`action`; failure gives `unmatched_request`.
-- `MakeCallback`: an applied `correlation_id` is unique (partial index), so a redelivery returns 200 with no reapply.
+`ScanSolo::Make::CallbackVerifier` checks in strict order:
 
-### Rate limits
+1. HMAC-SHA256 of the raw body with `credentials.scan_solo.make.inbound_signing_secret` vs `X-Make-Signature` (`secure_compare`). Failure → `invalid_signature` → 401.
+2. Parse JSON → `malformed_json`.
+3. JSON Schema (json_schemer) → `schema_invalid`.
+4. Look up the `MakeRequest` by `correlation_id` + `action` → `unmatched_request`.
 
-- `config/initializers/rack_attack.rb` defaults per minute:
+- Any rejection other than the signature → 422. Applied callbacks and redeliveries → 200.
 
-| Throttle | Default | Env var |
-|---|---|---|
-| Make callback (per IP) | 60 | `RATE_LIMIT_SCANSOLO_MAKE_CALLBACK` |
-| Knowledge writes (per account) | 20 | `RATE_LIMIT_SCANSOLO_KNOWLEDGE_WRITES` |
-| Retrieval tests | 30 | `RATE_LIMIT_SCANSOLO_RETRIEVAL_TESTS` |
-| Config publish | 10 | `RATE_LIMIT_SCANSOLO_PUBLISH` |
+### Audit trail
+
+- `ScanSolo::AuditLogger.record!(subject:, event_type:, actor:, correlation_id:, payload:)` writes `scan_solo_audit_events` (e.g. `proposal.retry_requested`, `proposal.reprocess_requested`, `commercial.escalated`).
 
 ## Related documents
 
-- [`data_model.md`](data_model.md): tables, enums and indexes behind these rules
-- [`api_contracts.md`](api_contracts.md): endpoints that trigger these rules
-- [`architecture.md`](architecture.md): async flows connecting the services
+- [`data_model.md`](data_model.md) — tables behind these rules
+- [`api_contracts.md`](api_contracts.md) — endpoints that trigger the rules
+- [`architecture.md`](architecture.md) — flows and layers

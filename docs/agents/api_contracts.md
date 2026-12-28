@@ -6,219 +6,176 @@
 
 ### HTTP endpoints
 
-- Base path: `/api/v1/accounts/:account_id/scan_solo/` (`config/routes.rb` l.462). Upstream Chatwoot API v1/v2, platform, public and widget routes are documented in `swagger/swagger.json`.
-- Auth: Chatwoot account-user auth inherited from `Api::V1::Accounts::BaseController` (devise_token_auth headers or `api_access_token`).
-- Gates in `Api::V1::Accounts::ScanSolo::BaseController`:
-  - `scansolo_enabled?` false returns 404, before authentication.
-  - Pundit denial returns 403 `{"error":"forbidden"}`.
-  - `ProposalIntegrationNotConfigured` returns 422 `{"error":"proposal_integration_not_configured"}`.
-- Responses come from jbuilder in `app/views/api/v1/accounts/scan_solo/`.
+Common rules (`Api::V1::Accounts::ScanSolo::BaseController`):
 
-| Family | Method + path | Policy |
-|---|---|---|
-| Pipeline | `GET pipeline_opportunities`, `GET pipeline_opportunities/:id` | any user |
-| Pipeline | `POST pipeline_opportunities` (manual lead) | account user |
-| Pipeline | `PATCH/PUT pipeline_opportunities/:id` (`owner_id`, `email`) | any user |
-| Pipeline | `POST pipeline_opportunities/:id/stage_transitions` (`target_stage`) | any user |
-| Quote | `POST pipeline_opportunities/:id/quote_request/resend` | administrator |
-| Quote | `POST pipeline_opportunities/:id/quote_request/handled_manually` | account user |
-| Quote | `POST quote_requests/handled_manually` (`opportunity_ids`) | account user |
-| Quote replies | `GET quote_replies?status=pending`, `POST quote_replies/:id/link`, `POST quote_replies/:id/discard` | admin or quote-inbox member |
-| Proposals | `GET proposals`, `GET proposals/:id` | any user |
-| Proposals | `POST pipeline_opportunities/:id/proposals/generate` (`correlation_id`) | account user |
-| Proposals | `POST proposals/:id/approve`, `/reject`, `/retry` | admin or commercial user |
-| Proposals | `POST proposals/:id/send` | admin or opportunity owner |
-| Proposal template | `GET proposal_template`, `POST proposal_template` (`.docx` upload) | read: any; write: admin |
-| Agent config | `GET ai_agent_config`, `PUT ai_agent_config/draft`, `POST ai_agent_config/publish` | read: any; write: admin |
-| Knowledge | `GET/POST knowledge/sources`, `PATCH/DELETE knowledge/sources/:id`, `POST knowledge/sources/:id/reindex` | read: any; write: admin |
-| Knowledge | `POST knowledge/retrieval_tests` (`top_k` capped) | admin |
-| AI turns | `GET ai_turns`, `GET ai_turns/:id` | any user |
-| Cadence | `GET/PUT cadence_templates` | read: any; write: admin |
-| Cadence | `GET/POST cadence_enrollments`, `POST cadence_enrollments/:id/{pause,resume,cancel}` | create: admin; others: any |
-| Contacts | `GET/DELETE contacts/:contact_id/opt_out` | delete: admin |
-| Conversations | `GET conversations/:id/control_state`, `POST conversations/:id/handoff`, `POST conversations/:id/return_to_ai` | assigned agent or admin |
-| Executions | `GET executions` | any user |
-| Reports | `GET reports?period=week\|month&anchor=YYYY-MM-DD` | any user |
-| Status | `GET status` | administrator |
-| Webhook | `POST /webhooks/scan_solo/make` (no user auth; HMAC) | n/a |
+- Base path `/api/v1/accounts/:account_id/scan_solo/` (`config/routes.rb` `namespace :scan_solo`).
+- Auth: devise_token_auth headers (`access-token`, `client`, `uid`) — `agent.create_new_auth_token` in request specs.
+- `account.scansolo_enabled? == false` → 404, ahead of authentication.
+- Pundit denial → 403 `{"error":"forbidden"}`. Domain refusal → 422 `{"error":"<code>"}`.
+- Rate limits (`config/initializers/rack_attack.rb`, per minute): Make callback 60/IP, knowledge writes 20, retrieval tests 30, publish 10 (`RATE_LIMIT_SCANSOLO_*`).
+
+| Family | Method | Path | Notes |
+|---|---|---|---|
+| Pipeline | GET | `pipeline_opportunities` | Kanban list; `next_follow_up_at`, `commercial_status` |
+| Pipeline | GET/PATCH | `pipeline_opportunities/:id` | + `lead_state` projection; PATCH `owner_id`, `email` |
+| Pipeline | POST | `pipeline_opportunities` | Manual lead ("Novo lead"), 201 |
+| Pipeline | POST | `pipeline_opportunities/:id/stage_transitions` | `target_stage`; 5 s idempotent replay |
+| Quote | POST | `pipeline_opportunities/:id/quote_request/resend` | `quote_requests#resend` |
+| Quote | POST | `pipeline_opportunities/:id/quote_request/handled_manually` | single |
+| Quote | POST | `quote_requests/handled_manually` | bulk |
+| Quote | GET / POST | `quote_replies`, `quote_replies/:id/link`, `quote_replies/:id/discard` | unmatched/late replies |
+| Proposal | POST | `pipeline_opportunities/:id/proposals/generate` | `correlation_id` |
+| Proposal | GET | `proposals`, `proposals/:id` | |
+| Proposal | POST | `proposals/:id/approve`, `/reject`, `/send`, `/retry` | admin or commercial user |
+| Proposal template | GET/POST | `proposal_template` | multipart `file` |
+| AI agent | GET / PUT / POST | `ai_agent_config`, `ai_agent_config/draft`, `ai_agent_config/publish` | draft → published |
+| Knowledge | GET/POST/PATCH/DELETE | `knowledge/sources[/:id]`, POST `knowledge/sources/:id/reindex` | |
+| Knowledge | POST | `knowledge/retrieval_tests` | `query`, `top_k` ≤ 20 |
+| AI turns | GET | `ai_turns`, `ai_turns/:id` | |
+| Cadence | GET/PUT | `cadence_templates` | template mappings |
+| Cadence | GET/POST | `cadence_enrollments`, POST `cadence_enrollments/:id/{pause,resume,cancel}` | |
+| Opt-out | GET/DELETE | `contacts/:contact_id/opt_out` | DELETE → `OptOut::ClearService` |
+| Handoff | GET | `conversations/:conversation_id/control_state` | |
+| Handoff | POST | `conversations/:conversation_id/handoff`, `/return_to_ai` | |
+| Executions | GET | `executions` | audit/execution feed |
+| Reports | GET | `reports` | `invalid_period` on bad range |
+| Status | GET | `status` | integration status |
+| Webhook | POST | `/webhooks/scan_solo/make` | unauthenticated, HMAC-signed |
 
 ### Pipeline opportunities
 
-- Create errors (422 `{ error }`): `missing_name`, `invalid_phone` (E.164), `invalid_email`, `invalid_initial_stage`, `invalid_owner`, `invalid_inbox`. `ManualLeadRejected` adds `opportunity_id`.
-- Update errors: `invalid_email`, `contact_conflict` (`LeadEmailRejected`).
-- Stage transition errors: 422 `RecordInvalid` (terminal, guarded or unknown stage). A repeat of the same target+actor within 5s replays the response.
-- Handled-manually errors: 422 `{ error: code }` such as `quote_request_closed`.
-- `show`, `update` and `stage_transitions` include the `lead_state` projection. `index` does not.
-
-Create request and response (`store/scansolo/specs/pipelineOpportunities.spec.js`):
-
-```json
-{ "name": "Bruno", "phone_number": "+5511999999999" }
-```
+Create request (`spec/requests/api/v1/accounts/scan_solo/pipeline_opportunities_create_spec.rb`):
 
 ```json
 {
-  "id": 2,
-  "stage": "novo_lead",
-  "contact_name": "Bruno",
-  "lead_source": "manual",
-  "company": "Fazenda Boa Vista",
-  "quote_request_status": null,
-  "proposal_status": null,
-  "ai_control_state": "ai_active",
-  "initial_template_failure": null,
-  "quote_request_resend_available": false,
-  "contact_created": true
+  "name": "Ana Souza",
+  "phone_number": "+5511987654321",
+  "email": "ana@example.com",
+  "company": "Solar Ltda",
+  "owner_id": 12,
+  "inbox_id": 3
 }
 ```
 
-Handled-manually response fragment (same spec):
+- Phone must match E.164 (`ScanSolo::Commercial::Rules::E164_PHONE_REGEXP`). Optional `initial_stage` must be in `ManualLeadService::INITIAL_STAGES`.
+- Errors 422: `invalid_initial_stage`, `invalid_email`, `contact_opted_out`, `contact_conflict`, `opportunity_exists` (+ `opportunity_id`).
+
+Stage transition request (`pipeline_opportunities_spec.rb`):
 
 ```json
-{
-  "id": 1,
-  "stage": "proposta_enviada",
-  "contact_name": "Ana",
-  "lead_source": "website",
-  "quote_request_status": "handled_manually",
-  "commercial_status": "proposta_enviada_manual",
-  "commercial_forwarded_at": "2026-11-03T10:00:00-03:00"
-}
+{ "target_stage": "em_contato" }
 ```
 
-Bulk handled-manually request (`api/specs/scansoloReports.spec.js`). Response is `{ "results": [...] }`, with 1 item per id and `not_found` for ids outside the account:
+Update request:
 
 ```json
-{ "opportunity_ids": [1, 2] }
+{ "email": "lead@empresa.com.br" }
 ```
+
+Response item (`views/.../pipeline_opportunities/_pipeline_opportunity.json.jbuilder`) fields: `id, account_id, contact_id, contact_name, lead_email, conversation_id, owner_id, stage, last_customer_interaction_at, next_follow_up_at, created_at, updated_at, stage_history[{id, from_stage, to_stage, actor_type, actor_id, created_at}], lead_source, company, service, city_uf, ai_control_state, quote_request_status, proposal_status, commercial_status`.
 
 ### Proposals
 
-- `generate`, `approve` and `send` require `correlation_id` (`params.require`). `approve`, `reject`, `send` and `retry` require `proposal_version_id`.
-- Errors (422):
-  - `lead_email_missing` (approve without a valid lead email);
-  - `reason_required` (reject);
-  - `confirm_reprocess must be a boolean` (retry);
-  - `ProposalActionRejected` codes;
-  - `RetryPolicy` `UnsafeRetryError` / `ReprocessConfirmationRequiredError` messages.
-
-Proposal list item (`store/scansolo/specs/proposals.spec.js`):
+Approve / send (`proposals_spec.rb`):
 
 ```json
-{
-  "id": 5,
-  "opportunity_id": 3,
-  "current_version_id": 11,
-  "lead_email_present": true,
-  "versions": [
-    { "id": 11, "version_number": 1, "status": "awaiting_approval", "is_current": true, "rejection_reason": null }
-  ]
-}
+{ "proposal_version_id": 41, "correlation_id": "7b0c2f8e-3a51-4d8e-9c1a-2f6d1e9b4a10" }
 ```
 
-Reject request body (`api/scansoloProposals.js`) and response (same spec):
+Reject:
 
 ```json
-{ "proposal_version_id": 11, "reason": "Valor errado" }
+{ "proposal_version_id": 41, "reason": "Valor acima do orçamento do cliente" }
+```
+
+Retry:
+
+```json
+{ "proposal_version_id": 41, "confirm_reprocess": false }
+```
+
+- Errors 422: `reason_required`, `lead_email_missing`, `not_awaiting_approval`, `not_current_version`, `already_sent`, `approval_required`, `proposal_integration_not_configured`, `confirm_reprocess must be a boolean`.
+- Template upload errors: `file_required`, `file_too_large`, `missing_placeholders`, `unknown_placeholders`.
+
+### AI agent config
+
+Draft update (`ai_agent_configs_spec.rb`):
+
+```json
+{ "name": "Agente v1", "enabled": true, "commercial_whatsapp_number": "+5511999999999" }
+```
+
+- Other draft keys exercised in the spec: `quote_recipient_email`, `commercial_user_id`, `quote_inbox_id`, `allowed_inbox_ids`, `require_proposal_approval`, `quote_email_validation_mode`. Error `quote_inbox_misconfigured`.
+
+### Knowledge retrieval test
+
+```json
+{ "query": "horário de atendimento", "top_k": 20 }
+```
+
+- `top_k: 21` or empty `query` → 422 `{ "errors": [...] }` (`retrieval_tests_spec.rb`).
+
+### Cadence enrollments and handoff
+
+```json
+{ "opportunity_id": 88, "cadence_definition_id": 5 }
 ```
 
 ```json
-{ "id": 11, "version_number": 1, "status": "rejected", "is_current": true, "rejection_reason": "Valor errado" }
+{ "reason": "Cliente pediu para falar com humano" }
+```
+
+Control state response (`conversations/handoff/show.json.jbuilder`):
+
+```json
+{ "conversation_id": 301, "ai_control_state": "human_active", "updated_at": "2026-10-20T14:05:11Z" }
 ```
 
 ### Quote replies
 
-- `index` accepts only `status=pending` (else 422 `invalid_status`). `link` requires an integer `quote_request_id` (else 422 `invalid_quote_request_id`). `QuoteReplyRejected` codes include `already_linked`.
-
-Pending reply item and link response (`store/scansolo/specs/quoteReplies.spec.js`):
-
-```json
-{
-  "id": 11,
-  "conversation_id": 40,
-  "message_id": 400,
-  "sender_email": "luciano@example.com",
-  "subject": "Re: orçamento",
-  "received_at": "2026-10-01T12:00:00Z",
-  "excerpt": "Segue o orçamento",
-  "kind": "unmatched",
-  "quote_request_id": null
-}
-```
-
-```json
-{ "quote_request_id": 7, "status": "replied" }
-```
-
-### Agent config
-
-- `PUT draft` validates array types, inbox ids, the quote inbox (must be an email inbox outside the allowlist), the commercial user and the recipient email. `quote_email_validation_mode` must be a JSON boolean. `POST publish` swaps `published_version` atomically.
-
-Draft request (`tests/playwright/tests/e2e/scansolo/handoff-takeover-navigation.spec.ts`):
-
-```js
-await apiCall(api, 'put', '/scan_solo/ai_agent_config/draft', {
-  enabled: true,
-  allowed_inbox_ids: [inboxId],
-});
-await apiCall(api, 'post', '/scan_solo/ai_agent_config/publish');
-```
-
-### Reports, cadence templates, knowledge
-
-- `GET reports`: `period` ∈ `week|month` (else 422 `invalid_period`) and `anchor` is a date (else 422 `invalid_anchor`). A closed week with a snapshot returns `ReportSnapshot.payload`, everything else is computed live by `Reports::ReportBuilder`.
-- `PUT cadence_templates` params are `stage`, `step`, `template_name`, `language` and `params[]` (`source`, `value`). Invalid input returns 422 `{ "error": "invalid_template_mapping", "details": [...] }`.
-- `POST proposal_template` errors: 422 `{ error, placeholders }` with codes `invalid_docx`, `missing_placeholders` or `split_placeholders`.
-- `POST knowledge/retrieval_tests` validation errors return 422 `{ "errors": [...] }`.
-
-Reports query (`api/specs/scansoloReports.spec.js`):
-
-```json
-{ "period": "week", "anchor": "2026-11-02" }
-```
-
-Shared 422 error shape (`store/scansolo/specs/pipelineOpportunities.spec.js`):
-
-```json
-{ "error": "invalid_email" }
-```
-
-### Make webhook
-
-- `POST /webhooks/scan_solo/make`, `Webhooks::ScanSolo::MakeController#process_callback` (`ActionController::API`).
-- Header `X-Make-Signature` = hex HMAC-SHA256 of the raw body, keyed by credential `scan_solo.make.inbound_signing_secret`.
-- Status: 401 for an invalid signature (nothing persisted), 422 for any other rejection, 200 when applied or for a redelivery of an applied `correlation_id`.
-- Rate limit: 60/min per IP (`RATE_LIMIT_SCANSOLO_MAKE_CALLBACK`).
-- Body schema (`ScanSolo::Make::CallbackVerifier::SCHEMA`):
-
-| Key | Type / values |
-|---|---|
-| `correlation_id`, `idempotency_key` | string, required |
-| `action` | `proposal.generate` \| `proposal.send` |
-| `status` | `success` \| `failure` |
-| `result` (generate success) | `proposal_version_id`, `artifact_url`, `total_value`, `currency` (3 chars), `valid_until`; optional `artifact_sha256` (64 hex), `template_version` |
-| `result` (send success) | `proposal_version_id`, `sent_at`, `transport_message_id` |
-| `result` (failure) | `proposal_version_id`, `error_code`, `error_message`, `retryable` |
+- `link` / `discard` errors: `already_linked`, `already_discarded`, `not_discardable`, `invalid_quote_request_id`. Bulk handled-manually: `invalid_opportunity_ids`. Resend: `quote_request_closed`, `quote_request_not_eligible`.
 
 ### Message formats
 
-- Outbound to Make: `Make::OutboundRequestService` POSTs the payload merged with `correlation_id`, `idempotency_key` and `action`, with header `X-Idempotency-Key`. Each request persists a `MakeRequest`. A repeat `idempotency_key` returns the existing row without an HTTP call.
-- Sidekiq queues (`queue_as`):
+Make callback `POST /webhooks/scan_solo/make` (`Webhooks::ScanSolo::MakeController`, schema in `ScanSolo::Make::CallbackVerifier::SCHEMA`):
+
+- Header `X-Make-Signature` = hex HMAC-SHA256(raw body, `credentials.scan_solo.make.inbound_signing_secret`).
+- Required: `correlation_id`, `idempotency_key`, `action` (`proposal.generate|proposal.send`), `status` (`success|failure`).
+- `result` is one of: generate success (`proposal_version_id, artifact_url, total_value, currency, valid_until` + optional `artifact_sha256`, `template_version`), send success (`proposal_version_id, sent_at, transport_message_id`), failure (`proposal_version_id, error_code, error_message, retryable`).
+- Responses: 401 invalid signature (nothing persisted), 422 malformed/schema/unmatched, 200 applied or redelivered.
+
+Example (`spec/requests/webhooks/scan_solo/make_spec.rb`):
+
+```json
+{
+  "correlation_id": "c3f1a9d2-5e7b-4c6a-8f0e-1b2d3c4e5f60",
+  "idempotency_key": "a8e4b7c1-2d3f-4a5b-9c6d-7e8f9a0b1c2d",
+  "action": "proposal.generate",
+  "status": "success",
+  "result": {
+    "proposal_version_id": 7,
+    "artifact_url": "https://make.example/proposals/7.pdf",
+    "total_value": 4321.5,
+    "currency": "BRL",
+    "valid_until": "2026-11-04T00:00:00Z"
+  }
+}
+```
+
+Background queues (`queue_as` in `app/jobs/scan_solo/`):
 
 | Job | Queue | Retry |
 |---|---|---|
-| `AiTurnJob` | `medium` | `retry_on LockAcquisitionError`, wait 5s, until lock TTL |
-| `QuoteRequestJob`, `QuoteRequestUpdateJob` | `medium` | `retry_on StandardError` with `WAITS` schedule |
-| `QuoteReplyJob`, `ProposalApprovalRequestJob`, `ProposalDeliveryJob` | `medium` | default |
-| `ProposalLocalGenerationJob` | `medium` | `retry_on GotenbergUnavailable, attempts: 3` |
-| `KnowledgeIngestionJob` | `low` | default |
-| `CadenceDueAttemptJob`, `StaleTurnSweeperJob`, `WeeklyReportSnapshotJob` | `scheduled_jobs` (cron) | n/a |
+| AiTurnJob | medium | `retry_on LockAcquisitionError`, wait 5 s, attempts = `AI_TURN_LOCK_TTL / 5s + 1` |
+| QuoteRequestJob, QuoteRequestUpdateJob, QuoteReplyJob | medium | ActiveJob/Sidekiq defaults |
+| ProposalLocalGenerationJob, ProposalApprovalRequestJob, ProposalDeliveryJob | medium | proposal retry via `ScanSolo::Proposal::RetryPolicy` |
+| KnowledgeIngestionJob | low | defaults |
+| CadenceDueAttemptJob, StaleTurnSweeperJob, WeeklyReportSnapshotJob | scheduled_jobs | cron |
 
-- Dead letter: `MakeRequest.dead_letter` = `failed` with `retry_count >= 3`, surfaced by `Make::DeadLetterQuery` in Executions. Reprocessing requires `confirm_reprocess: true`.
-- Message markers: ScanSolo-created outgoing messages carry `additional_attributes.scansolo_origin` ∈ `cadence proposal manual_lead proposal_email proposal_notice quote_request_email quote_request_update` (`ConversationListener::TEMPLATE_ORIGINS`).
+- Dead letter: a Make operation with `retry_count >= 3` (`MakeRequest::DEAD_LETTER_RETRY_THRESHOLD`) needs `confirm_reprocess: true`. `ScanSolo::Make::DeadLetterQuery` lists them.
 
 ## Related documents
 
-- [`domain_rules.md`](domain_rules.md): rules behind each error code
-- [`data_model.md`](data_model.md): persisted shapes of these resources
-- [`architecture.md`](architecture.md): request and async flow diagrams
+- [`domain_rules.md`](domain_rules.md) — rules behind each error code
+- [`data_model.md`](data_model.md) — persisted shapes
+- [`architecture.md`](architecture.md) — request and job flows

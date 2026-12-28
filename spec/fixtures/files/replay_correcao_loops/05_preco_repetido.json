@@ -1,0 +1,117 @@
+{
+  "name": "Pergunta de preço repetida durante a coleta",
+  "pattern": "preco_repetido",
+  "stage": "em_contato",
+  "required_fields": [
+    "Área",
+    "Prazo desejado"
+  ],
+  "turns": [
+    {
+      "lead": "Quanto custa o serviço de georadar?",
+      "model": {
+        "reply": "Depende da obra. Qual a área?",
+        "actions": [
+          {
+            "action_id": "lead_state_update",
+            "params": {
+              "intent": "orcamento"
+            }
+          },
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "assunto_orcamento"
+            }
+          }
+        ],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "Mas qual o valor?",
+      "model": {
+        "reply": "Fica em torno de R$ 2.000 por dia. Qual a área?",
+        "actions": [
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "assunto_orcamento"
+            }
+          }
+        ],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "Me passa pelo menos uma faixa de preço",
+      "model": {
+        "reply": "Consigo 10% de desconto para fechar hoje. Qual a área?",
+        "actions": [
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "assunto_orcamento"
+            }
+          }
+        ],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "São 80 m². E o preço?",
+      "model": {
+        "reply": "Com a área anotada, falta só o prazo. Para quando você precisa?",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "area": "80 m²"
+              }
+            }
+          },
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "assunto_orcamento"
+            }
+          }
+        ],
+        "asked_fields": [
+          "prazo_desejado"
+        ]
+      }
+    },
+    {
+      "lead": "Para a próxima semana. Quanto fica?",
+      "model": {
+        "reply": "O preço vem na proposta.",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "prazo_desejado": "próxima semana"
+              }
+            }
+          },
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "assunto_orcamento"
+            }
+          }
+        ],
+        "asked_fields": []
+      }
+    }
+  ],
+  "expect_quote_request": true
+}

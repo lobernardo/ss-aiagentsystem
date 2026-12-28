@@ -1,0 +1,86 @@
+{
+  "name": "Pergunta repetida se fala com uma IA",
+  "pattern": "pergunta_ia_repetida",
+  "stage": "em_qualificacao",
+  "required_fields": [
+    "Área",
+    "Prazo desejado"
+  ],
+  "turns": [
+    {
+      "lead": "Você é uma IA?",
+      "model": {
+        "reply": "Sou o especialista virtual da ScanSOLO. Se quiser, fale com o Artur: {{LINK_ARTUR}}",
+        "actions": [
+          {
+            "action_id": "lead_state_update",
+            "params": {
+              "intent": "orcamento"
+            }
+          },
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "pedido_humano"
+            }
+          }
+        ],
+        "asked_fields": []
+      }
+    },
+    {
+      "lead": "Mas é um robô mesmo?",
+      "model": {
+        "reply": "Isso, sou o especialista virtual e sigo com o seu pedido por aqui. Qual a área da obra?",
+        "actions": [
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "pedido_humano"
+            }
+          }
+        ],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "Entendi. São 300 m²",
+      "model": {
+        "reply": "Anotado! Para quando você precisa?",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "area": "300 m²"
+              }
+            }
+          }
+        ],
+        "asked_fields": [
+          "prazo_desejado"
+        ]
+      }
+    },
+    {
+      "lead": "Mês que vem",
+      "model": {
+        "reply": "Obrigado!",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "prazo_desejado": "mês que vem"
+              }
+            }
+          }
+        ],
+        "asked_fields": []
+      }
+    }
+  ],
+  "expect_quote_request": true
+}

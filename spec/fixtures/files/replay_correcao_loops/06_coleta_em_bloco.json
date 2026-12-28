@@ -1,0 +1,105 @@
+{
+  "name": "Coleta em bloco com respostas em partes",
+  "pattern": "em_bloco",
+  "stage": "em_contato",
+  "required_fields": [
+    "Cidade / UF",
+    "Área",
+    "Prazo desejado"
+  ],
+  "turns": [
+    {
+      "lead": "Bom dia, quero um orçamento de georadar",
+      "model": {
+        "reply": "Bom dia! Em qual cidade fica a obra?",
+        "actions": [
+          {
+            "action_id": "lead_state_update",
+            "params": {
+              "intent": "orcamento"
+            }
+          }
+        ],
+        "asked_fields": [
+          "cidade_uf"
+        ]
+      }
+    },
+    {
+      "lead": "Pode me dizer tudo que precisa?",
+      "model": {
+        "reply": "Posso. Prefere a lista completa dos dados ou uma pergunta por vez?",
+        "actions": [],
+        "asked_fields": []
+      }
+    },
+    {
+      "lead": "Manda a lista completa",
+      "model": {
+        "reply": "Certo! Qual a área?",
+        "actions": [
+          {
+            "action_id": "lead_state_update",
+            "params": {
+              "collection_mode": "em_bloco"
+            }
+          }
+        ],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "Sorocaba / SP, 450 m²",
+      "model": {
+        "reply": "Obrigado! Pode repetir a cidade e a área?",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "cidade_uf": "Sorocaba / SP",
+                "area": "450 m²"
+              }
+            }
+          }
+        ],
+        "asked_fields": [
+          "cidade_uf",
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "Já passei esses dados. O que falta?",
+      "model": {
+        "reply": "Falta confirmar a área.",
+        "actions": [],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "Prazo de 20 dias",
+      "model": {
+        "reply": "Obrigado! E o cargo?",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "prazo_desejado": "20 dias"
+              }
+            }
+          }
+        ],
+        "asked_fields": [
+          "cargo"
+        ]
+      }
+    }
+  ],
+  "expect_quote_request": true
+}

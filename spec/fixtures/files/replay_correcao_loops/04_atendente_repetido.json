@@ -1,0 +1,63 @@
+{
+  "name": "Pedido de atendente repetido",
+  "pattern": "atendente_repetido",
+  "stage": "em_qualificacao",
+  "required_fields": [
+    "Área",
+    "Prazo desejado"
+  ],
+  "turns": [
+    {
+      "lead": "Quero falar com um atendente",
+      "model": {
+        "reply": "Claro! Fale com o Artur pelo WhatsApp: {{LINK_ARTUR}}",
+        "actions": [
+          {
+            "action_id": "lead_state_update",
+            "params": {
+              "intent": "orcamento"
+            }
+          },
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "pedido_humano"
+            }
+          }
+        ],
+        "asked_fields": []
+      }
+    },
+    {
+      "lead": "Prefiro falar com uma pessoa",
+      "model": {
+        "reply": "Claro! Fale com o Artur pelo WhatsApp: {{LINK_ARTUR}}",
+        "actions": [
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "pedido_humano"
+            }
+          }
+        ],
+        "asked_fields": []
+      }
+    },
+    {
+      "lead": "Atendente, por favor",
+      "model": {
+        "reply": "Claro! Fale com o Artur pelo WhatsApp: {{LINK_ARTUR}}",
+        "actions": [
+          {
+            "action_id": "escalate_to_commercial",
+            "params": {
+              "reason": "pedido_humano"
+            }
+          }
+        ],
+        "asked_fields": []
+      }
+    }
+  ],
+  "expect_quote_request": false
+}

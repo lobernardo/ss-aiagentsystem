@@ -1,0 +1,75 @@
+{
+  "name": "E-mail informado só para o envio da proposta",
+  "pattern": "email_para_envio",
+  "stage": "em_contato",
+  "required_fields": [
+    "Área",
+    "E-mail"
+  ],
+  "turns": [
+    {
+      "lead": "Quero um levantamento em um galpão.",
+      "model": {
+        "reply": "Claro! Qual a área do galpão?",
+        "actions": [
+          {
+            "action_id": "lead_state_update",
+            "params": {
+              "intent": "orcamento"
+            }
+          }
+        ],
+        "asked_fields": [
+          "area"
+        ]
+      }
+    },
+    {
+      "lead": "São 1200 m²",
+      "model": {
+        "reply": "Anotado! Para qual endereço de e-mail envio a proposta?",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "area": "1200 m²"
+              }
+            }
+          }
+        ],
+        "asked_fields": [
+          "email_envio_proposta"
+        ]
+      }
+    },
+    {
+      "lead": "Pode enviar para cliente.teste@example.com",
+      "model": {
+        "reply": "Obrigado! E qual é o seu e-mail principal?",
+        "actions": [
+          {
+            "action_id": "qualification_field",
+            "params": {
+              "fields": {
+                "email_envio_proposta": "cliente.teste@example.com"
+              }
+            }
+          }
+        ],
+        "asked_fields": [
+          "email"
+        ]
+      }
+    },
+    {
+      "lead": "Fico no aguardo",
+      "model": {
+        "reply": "Perfeito, até breve!",
+        "actions": [],
+        "asked_fields": []
+      }
+    }
+  ],
+  "expect_quote_request": true
+}

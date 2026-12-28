@@ -77,6 +77,13 @@
 | true | yes | yes | 0 | `:primeiro_pedido_email` |
 | true | yes | yes | >0 | `:approved` |
 
+| commercial_request | stage in `novo_lead/em_contato/em_qualificacao` | `human_request_repeated` | Result |
+|---|---|---|---|
+| true | yes | true | `:approved` (overrides `:etapa_nao_qualificada`) |
+
+- `human_request_repeated` is computed by `EscalationService`: reason `pedido_humano` with an earlier `pedido_humano` refusal (`etapa_nao_qualificada`) on the opportunity. The 1st request for a person before `qualificado` is refused, the next ones get the link and the mark, and the stage does not change. It has no effect from `qualificado` on.
+- `ScanSolo::Commercial::Rules.identity_question?` ("é uma IA?", "é um robô?") is not a request for a person. When the model signals it as `pedido_humano`, it reaches the gate as `commercial_request: false` in every stage: `:none`, with no audit, counter or mark, and it never counts as an earlier request.
+- Before `qualificado`, the fixed values text (`email_first.before_qualified*`) goes out at most once per conversation, only for a price, deadline or negotiation request (`ScanSolo::AiTurn::AttemptRunner`).
 - `previously_escalated` is an input but does not change the result.
 - "Escalated" is defined as `escalated_to_commercial_at.present? && !ganho? && !perdido?` (`PipelineOpportunity#escalated_to_commercial?`).
 - `ESCALATION_REASONS`: `duvida_sem_resposta sem_informacao_base negociacao duvida_proposta assunto_orcamento pedido_humano`.
@@ -95,7 +102,10 @@
 - 1 `ScanSolo::LeadState` per opportunity, created in `after_create` (`LeadState::InitializeService`). Writes go only through `ScanSolo::LeadState::Writer`.
 - `INTENTS`: `orcamento avaliacao_tecnica convite_cotacao envio_documentos duvida verificar_capacidade localizar_rede visita acompanhar_proposta outro`.
 - `FIELD_STATUSES`: `confirmado inferido faltante nao_informado`. `COLLECTION_MODES`: `em_bloco progressiva`.
-- `ScanSolo::Qualification::FieldResolver` decides whether a field is satisfied. The API shows `faltante`/`nao_informado` as `null`.
+- `ScanSolo::Qualification::FieldResolver` decides whether a field is satisfied (`SATISFIED_STATUSES`: `confirmado nao_informado`). The API shows `faltante`/`nao_informado` as `null`.
+- `ScanSolo::LeadState::CompletionService` concludes the qualification when no required field is `faltante` (`FieldResolver#unanswered_labels` is empty). A required `inferido` counts as answered here only, and goes to the commercial e-mail with "(a confirmar)". An empty required list never concludes.
+- A `confirmado` `email_envio_proposta` also fills an `email` that has no value. An `inferido` one does not, and an existing `email` is never overwritten.
+- The fallback reply asks only required `faltante` fields. The exception is the turn that starts `em_bloco`, which asks every relevant pending field.
 
 | intent | default next_action |
 |---|---|
@@ -154,6 +164,8 @@
 - `ScanSolo::Quote::ResponseBlockParser` is deterministic (no LLM, no I/O). It tolerates case, accents and bold/bullet markers. `>` quote lines and "Em … escreveu:" / "On … wrote:" end a value. The first block with at least 1 filled label is used.
 - Service labels for the e-mail come from `config/scan_solo/quote_request_email.yml` (e.g. `GeoRadar`: `georadar`, `geo radar`, `gpr`).
 - An incoming message with an attachment or a map URL opens the quote update window (`Quote::UpdateScheduler`).
+- `ScanSolo::Quote::EmailThread.post!` is the single send point of the quote inbox and enforces the recipient. Allowed: the published `quote_recipient_email` with no CC, or, for `scansolo_origin: 'proposal_email'` of a version with `approved_at`, the opportunity's `contact.email` with exactly the published recipient in CC. Anything else records `quote_email.recipient_refused` and raises `CustomExceptions::ScanSolo::RecipientNotAllowed` before any message is created.
+- The correction of an invalid reply block goes to the published `quote_recipient_email`, whoever replied.
 - Unmatched or late replies become `QuoteReply` (`kind: unmatched|late_reply`, `status: pending|linked|discarded`).
 
 ### Proposal lifecycle
@@ -186,6 +198,9 @@
 ### Audit trail
 
 - `ScanSolo::AuditLogger.record!(subject:, event_type:, actor:, correlation_id:, payload:)` writes `scan_solo_audit_events` (e.g. `proposal.retry_requested`, `proposal.reprocess_requested`, `commercial.escalated`).
+- `ai_reply.delivery_failed` (subject: opportunity, payload `message_id` and `external_error`): an AI reply marked `failed`. Recorded once per message, with 1 private note in the conversation and no resend.
+- `quote_email.recipient_refused` (subject: e-mail conversation, payload `origin` only, never an address): see Quote request and reply parsing.
+- `ScanSolo::ConversationListener` sends messages whose `scansolo_origin` is in `TEMPLATE_ORIGINS` to `ScanSolo::Messaging::DeliveryReconciler` on `message_created` and `message_updated`. The list includes `ai`; a delivered AI reply writes nothing.
 
 ## Related documents
 

@@ -1,0 +1,200 @@
+openapi: 3.1.0
+info:
+  title: ScanSolo Correção dos loops de qualificação — REST contract delta (CT-01, CT-04)
+  version: "1.9.0"
+  description: >
+    Delta over `.spec/features/scansolo-relatorios-fonte-unica/openapi.yaml` (v1.8.0), the latest
+    contract defining `GET /accounts/{account_id}/scan_solo/reports` and its `Report` body, and over
+    `.spec/features/scansolo-escalacao-comercial-wame/openapi.yaml` for `escalado_wa`. Only the report
+    operation and the schemas it CHANGES are listed; every other path and schema of the prior contracts
+    stays valid and unchanged. The endpoint keeps the `BaseController` 404 gate when
+    `Account#scansolo_enabled?` is false and the same read-only policy.
+
+    CHANGES (flagged, never silent):
+    (1) `ReportSummary` gains the OPTIONAL `undelivered = { total: Integer }` (CT-01; RF-08), present in
+    every live report and in every snapshot frozen after this delivery; weekly snapshots stored before it
+    do not carry the key and are returned byte for byte as stored (`source = "snapshot"`), so consumers
+    MUST tolerate its absence (UI-02). Additive, optional: backward compatible.
+    (2) `ReportSummary.responded.total` keeps its type but now excludes cohort leads whose every public
+    outgoing reply after the first inbound message has `messages.status = failed` (RF-08). The first
+    response time ignores failed replies. Semantic change, no schema change.
+    (3) `Report.stalled` and `FunnelRow.stalled` exclude opportunities whose `commercial_status` is
+    `aguardando_artur` (RF-11); those count in `FunnelRow.active`. Old snapshots may still contain
+    `aguardando_artur` items. Semantic change, no schema change.
+    (4) CT-04 preserved: `CommercialStatus`, `StallReason`, `SuggestedAction` and `ESCALATION_REASONS`
+    values are unchanged; only the dashboard labels of `aguardando_artur` change (UI-01, UI-03).
+    No response body contains message content, phone number or e-mail address.
+servers:
+  - url: https://{host}/api/v1
+    variables:
+      host:
+        default: app.scansolo.local
+
+security:
+  - userApiKey: []
+
+paths:
+  /accounts/{account_id}/scan_solo/reports:
+    parameters:
+      - $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/parameters/AccountId'
+    get:
+      operationId: showScanSoloReport
+      summary: Weekly or monthly report (CHANGED by CT-01 of correção de loops — RF-08, RF-11)
+      description: >
+        CHANGED. Same request, policy, periods and snapshot rule as v1.8.0. The body gains
+        `summary.undelivered` / `previous.summary.undelivered` and the `responded` / `stalled`
+        semantics listed in the info description.
+      parameters:
+        - name: period
+          in: query
+          required: true
+          schema:
+            $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/ReportPeriod'
+        - name: anchor
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+            pattern: '^\d{4}-\d{2}-\d{2}$'
+      responses:
+        '200':
+          description: The report of the period.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401':
+          description: Missing/invalid authentication (unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/ScanSoloError'
+        '404':
+          description: Account not ScanSolo-enabled (unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/ScanSoloError'
+        '422':
+          description: Invalid query parameters (unchanged).
+          content:
+            application/json:
+              schema:
+                $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/ReportRejection'
+
+components:
+  securitySchemes:
+    userApiKey:
+      type: apiKey
+      in: header
+      name: api_access_token
+      description: Existing Chatwoot session/API-token auth, unchanged.
+
+  schemas:
+    Report:
+      type: object
+      description: >
+        CHANGED (CT-01). Same envelope as v1.8.0; `summary` and `previous.summary` use the widened
+        `ReportSummary`; `stalled` and `funnel[].stalled` exclude `aguardando_artur` (RF-11).
+      required: [period, anchor, timezone, starts_at, ends_at, source, generated_at, as_of, summary, previous, funnel, stalled]
+      properties:
+        period:
+          $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/ReportPeriod'
+        anchor:
+          type: string
+          format: date
+        timezone:
+          type: string
+          enum: [America/Sao_Paulo]
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        source:
+          type: string
+          enum: [live, snapshot]
+        generated_at:
+          type: string
+          format: date-time
+        as_of:
+          type: string
+          format: date-time
+        summary:
+          $ref: '#/components/schemas/ReportSummary'
+        previous:
+          $ref: '#/components/schemas/PreviousPeriod'
+        funnel:
+          type: array
+          minItems: 8
+          maxItems: 8
+          description: >
+            The 8 stages in enum order. `stalled` excludes opportunities with `commercial_status =
+            aguardando_artur` (RF-11), which count in `active` (stage total minus `stalled`).
+          items:
+            $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/FunnelRow'
+        stalled:
+          type: array
+          description: >
+            Stalled opportunities except those with `commercial_status = aguardando_artur` (RF-11).
+            A snapshot stored before this delivery may still contain such items.
+          items:
+            $ref: '#/components/schemas/StalledOpportunity'
+
+    PreviousPeriod:
+      type: object
+      required: [starts_at, ends_at, summary]
+      properties:
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        summary:
+          $ref: '#/components/schemas/ReportSummary'
+
+    ReportSummary:
+      description: >
+        CHANGED (CT-01). v1.8.0 `ReportSummary` plus the optional `undelivered`. `responded.total`
+        counts cohort leads with at least 1 public outgoing reply after their first inbound message
+        whose status is not `failed` (RF-08).
+      allOf:
+        - $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/ReportSummary'
+        - type: object
+          properties:
+            undelivered:
+              $ref: '#/components/schemas/UndeliveredTotal'
+
+    UndeliveredTotal:
+      type: object
+      description: >
+        RF-08 — cohort leads (opportunities created in the period) that have public outgoing messages
+        after their first inbound message and all of them with `messages.status = failed` (3). One SQL
+        query per period (RNF-05). Disjoint from `responded`.
+      required: [total]
+      additionalProperties: false
+      properties:
+        total:
+          type: integer
+          minimum: 0
+
+    StalledOpportunity:
+      description: >
+        Unchanged item shape (v1.8.0) with the commercial status widened by escalação comercial
+        (`escalado_wa`). In live reports `commercial_status` is never `aguardando_artur` (RF-11).
+      allOf:
+        - $ref: '../scansolo-relatorios-fonte-unica/openapi.yaml#/components/schemas/StalledOpportunity'
+        - type: object
+          properties:
+            commercial_status:
+              $ref: '#/components/schemas/CommercialStatus'
+
+    CommercialStatus:
+      type: string
+      description: >
+        CT-04 — values unchanged (`app/services/scan_solo/reports/commercial_status.rb:10-18`). Only the
+        dashboard label of `aguardando_artur` changes to "Entregue ao comercial" (UI-01).
+      enum: [nao_encaminhado, aguardando_artur, resposta_recebida, proposta_em_aprovacao, proposta_enviada, proposta_enviada_manual, escalado_wa]

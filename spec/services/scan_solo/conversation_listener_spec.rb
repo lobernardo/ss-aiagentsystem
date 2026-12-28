@@ -302,10 +302,56 @@ RSpec.describe ScanSolo::ConversationListener do
       expect(ScanSolo::Messaging::DeliveryReconciler).to have_received(:call).with(message: update_email)
     end
 
+    it 'reconciles an updated AI reply, besides the 7 template origins (correção de loops RF-08)' do
+      ai_reply = updated('ai')
+
+      expect(ScanSolo::Messaging::DeliveryReconciler).to have_received(:call).with(message: ai_reply)
+      expect(described_class::TEMPLATE_ORIGINS).to contain_exactly('cadence', 'proposal', 'manual_lead', 'proposal_email', 'proposal_notice',
+                                                                   'quote_request_email', 'quote_request_update', 'ai')
+    end
+
     it 'does not reconcile a message ScanSolo did not originate as a template' do
       updated('proposal_follow_up')
 
       expect(ScanSolo::Messaging::DeliveryReconciler).not_to have_received(:call)
+    end
+  end
+
+  describe 'correção de loops RF-08: an AI reply not delivered, through message_updated' do
+    let!(:opportunity) do
+      ScanSolo::PipelineOpportunity.create!(account: account, contact: contact, conversation: conversation, stage: :em_contato)
+    end
+    let(:ai_reply) do
+      create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :outgoing,
+                       additional_attributes: { 'scansolo_origin' => 'ai' })
+    end
+    let(:notes) { conversation.messages.where(private: true) }
+    let(:failures) { ScanSolo::AuditEvent.where(event_type: 'ai_reply.delivery_failed') }
+
+    def message_updated
+      listener.message_updated(Events::Base.new('message_updated', Time.zone.now, { message: ai_reply }))
+    end
+
+    it 'leaves 1 private note and 1 audit for a failed reply updated twice, with no new public message' do
+      ai_reply.update!(status: :failed, external_error: '131026: Message undeliverable')
+
+      expect { 2.times { message_updated } }.not_to(change { conversation.messages.where(private: false).count })
+
+      expect(notes.sole.content).to include('131026: Message undeliverable')
+      expect(failures.sole).to have_attributes(
+        subject: opportunity, payload: { 'message_id' => ai_reply.id, 'external_error' => '131026: Message undeliverable' }
+      )
+    end
+
+    %w[sent delivered read].each do |status|
+      it "writes nothing for a reply updated to #{status}" do
+        ai_reply.update!(status: status, source_id: 'wamid.accepted')
+
+        message_updated
+
+        expect(notes.count).to eq(0)
+        expect(failures.count).to eq(0)
+      end
     end
   end
 end

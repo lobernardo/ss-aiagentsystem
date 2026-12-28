@@ -297,6 +297,9 @@ describe('QuoteRepliesPending', () => {
       ).toEqual(['21', '22', '23']);
       expect(items(wrapper)[0].text()).toContain('Solar Ltda');
       expect(items(wrapper)[0].text()).toContain('Qualificado');
+      expect(wrapper.find('[data-testid="awaiting-artur"]').text()).toContain(
+        'Pedidos entregues ao comercial'
+      );
       expect(
         wrapper.find('[data-testid="awaiting-artur"]').text()
       ).not.toContain('Already Replied');
@@ -403,7 +406,7 @@ describe('QuoteRepliesPending', () => {
       const wrapper = await mountPending();
 
       expect(wrapper.find('[data-testid="awaiting-artur-empty"]').text()).toBe(
-        'Nenhum pedido aguardando o Artur.'
+        'Nenhum pedido entregue ao comercial.'
       );
     });
   });

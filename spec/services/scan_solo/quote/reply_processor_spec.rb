@@ -192,6 +192,17 @@ RSpec.describe ScanSolo::Quote::ReplyProcessor do
         .to have_attributes(correlation_id: quote_request.correlation_id, payload: include('problems' => ['payment_terms']))
     end
 
+    it 'sends the correction to the published commercial recipient, not to whoever replied (correção de loops RF-09)' do
+      message = reply(block_without_payment)
+      message.update!(sender: create(:contact, account: account, email: 'outra.pessoa@example.com'))
+
+      process(message)
+
+      correction = email_conversation.messages.outgoing.order(:id).last
+      expect(correction.id).not_to eq(quote_request.request_message_id)
+      expect(correction.content_attributes['to_emails']).to eq([ScanSolo::AiAgentConfig.published_for(account).quote_recipient_email])
+    end
+
     it 'treats a dot-decimal value as illegible, then generates on a later valid reply' do
       process(reply(valid_block.sub('R$ 12.500,00', '12500.00')))
 

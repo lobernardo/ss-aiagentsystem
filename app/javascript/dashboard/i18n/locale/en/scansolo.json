@@ -712,7 +712,7 @@
     },
     "COMMERCIAL_STATUS": {
       "NAO_ENCAMINHADO": "Não encaminhado",
-      "AGUARDANDO_ARTUR": "Aguardando o Artur",
+      "AGUARDANDO_ARTUR": "Entregue ao comercial",
       "RESPOSTA_RECEBIDA": "Resposta recebida",
       "PROPOSTA_EM_APROVACAO": "Proposta em aprovação",
       "PROPOSTA_ENVIADA": "Proposta enviada",
@@ -738,6 +738,7 @@
           "NAO_INFORMADA": "Não informada"
         },
         "RESPONDED": "Leads respondidos",
+        "UNDELIVERED": "Leads com resposta não entregue",
         "FIRST_RESPONSE": "Tempo até a 1ª resposta",
         "MEDIAN": "Mediana",
         "P90": "P90",
@@ -776,7 +777,7 @@
       },
       "STALL_REASONS": {
         "EM_ATENDIMENTO_HUMANO": "Em atendimento humano",
-        "AGUARDANDO_ARTUR": "Aguardando o Artur",
+        "AGUARDANDO_ARTUR": "Entregue ao comercial",
         "CADENCIA_BLOQUEADA_TEMPLATE_META": "Cadência bloqueada por template da Meta",
         "FOLLOWUP_VENCIDO_NAO_ENVIADO": "Follow-up vencido não enviado",
         "PROPOSTA_MANUAL_SEM_CADENCIA": "Proposta manual sem cadência",
@@ -788,7 +789,7 @@
       },
       "SUGGESTED_ACTIONS": {
         "EM_ATENDIMENTO_HUMANO": "Assumir ou devolver à IA",
-        "AGUARDANDO_ARTUR": "Cobrar resposta do Artur",
+        "AGUARDANDO_ARTUR": "Nenhuma: atendimento com o comercial",
         "CADENCIA_BLOQUEADA_TEMPLATE_META": "Corrigir template na Meta",
         "FOLLOWUP_VENCIDO_NAO_ENVIADO": "Verificar envio da cadência",
         "PROPOSTA_MANUAL_SEM_CADENCIA": "Acompanhar com o Artur",
@@ -805,8 +806,8 @@
       "CONFIRM_MESSAGE": "Nenhuma mensagem será enviada agora. A cadência pós-proposta existente seguirá normalmente.",
       "SUCCESS": "Proposta marcada como enviada manualmente.",
       "BULK": {
-        "TITLE": "Pedidos aguardando o Artur",
-        "EMPTY": "Nenhum pedido aguardando o Artur.",
+        "TITLE": "Pedidos entregues ao comercial",
+        "EMPTY": "Nenhum pedido entregue ao comercial.",
         "ACTION": "Marcar selecionados como proposta enviada manualmente",
         "SELECT_ALL": "Selecionar todos",
         "SELECT_ITEM": "Selecionar",

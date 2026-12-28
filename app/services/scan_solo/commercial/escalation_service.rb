@@ -16,9 +16,18 @@
 # - refused: records 1 `commercial.escalation_refused` (no phone), increments
 #   the counter only on `primeiro_pedido_email`, publishes nothing and never
 #   raises; returns the CT-01 refusal hash.
+#
+# Correção de loops RF-05/RF-06, only for the `pedido_humano` reason:
+# - "é uma IA?" is not a commercial request in any stage, even when the model
+#   signals it as one: the gate answers `:none`, returned as a refusal without
+#   audit, counter or mark.
+# - before `qualificado`, the 1st request for a person is refused and the next
+#   ones are approved. The earlier requests are the refusals already audited;
+#   those recorded for an identity question (older turns) do not count.
 class ScanSolo::Commercial::EscalationService
   EVENT = 'commercial.escalated'.freeze
   REFUSED_EVENT = 'commercial.escalation_refused'.freeze
+  HUMAN_REQUEST = 'pedido_humano'.freeze
 
   def self.call(opportunity:, reason:, turn:)
     new(opportunity: opportunity, reason: reason, turn: turn).call
@@ -38,6 +47,8 @@ class ScanSolo::Commercial::EscalationService
     return refusal_result(refused.payload['refusal']) if refused
 
     decision = decide
+    return refusal_result(decision.to_s) if decision == :none
+
     decision == :approved ? escalate! : refuse!(decision)
   end
 
@@ -52,9 +63,22 @@ class ScanSolo::Commercial::EscalationService
   def decide
     ScanSolo::Commercial::EscalationGate.decide(
       stage: opportunity.stage, quote_sent: ScanSolo::Commercial::EscalationGate.quote_sent?(opportunity),
-      email_redirect_count: opportunity.email_redirect_count, commercial_request: true,
-      previously_escalated: opportunity.escalated_to_commercial_at.present?
+      email_redirect_count: opportunity.email_redirect_count, commercial_request: !identity_question?,
+      previously_escalated: opportunity.escalated_to_commercial_at.present?, human_request_repeated: human_request_repeated?
     )
+  end
+
+  def identity_question?
+    reason == HUMAN_REQUEST && ScanSolo::Commercial::Rules.identity_question?(turn.message.content)
+  end
+
+  def human_request_repeated?
+    return false unless reason == HUMAN_REQUEST
+
+    message_ids = ScanSolo::AuditEvent.where(subject: opportunity, event_type: REFUSED_EVENT)
+                                      .where('payload @> ?', { reason: HUMAN_REQUEST, refusal: 'etapa_nao_qualificada' }.to_json)
+                                      .pluck(Arel.sql("payload->>'message_id'"))
+    Message.where(id: message_ids).pluck(:content).any? { |content| !ScanSolo::Commercial::Rules.identity_question?(content) }
   end
 
   def escalate!

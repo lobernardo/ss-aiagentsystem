@@ -27,6 +27,8 @@ RSpec.describe ScanSolo::Quote::EmailThread do
   before do
     allow_any_instance_of(ConversationReplyMailer).to receive(:set_delivery_method) # rubocop:disable RSpec/AnyInstance
     ActionMailer::Base.deliveries.clear
+    ScanSolo::AiAgentConfig.draft_for!(account).update!(name: 'Agente', enabled: true, quote_inbox_id: inbox.id, quote_recipient_email: recipient)
+    ScanSolo::AiAgent::PublishService.new(account: account).call
   end
 
   it 'opens a marked conversation without messages for the recipient contact' do
@@ -74,20 +76,27 @@ RSpec.describe ScanSolo::Quote::EmailThread do
   end
 
   describe 'CC, attachments and origin attributes (CT-05, CT-06)' do
+    let(:lead) { create(:contact, account: account, email: 'ana@solar.example') }
+    let(:opportunity) do
+      ScanSolo::PipelineOpportunity.create!(account: account, contact: lead, stage: :qualificado,
+                                            conversation: create(:conversation, account: account, contact: lead))
+    end
+    let(:approved_at) { Time.current }
+    let(:version) { ScanSolo::Proposal.create!(opportunity: opportunity).versions.create!(status: :approved, approved_at: approved_at) }
     let(:pdf) do
       ActiveStorage::Blob.create_and_upload!(io: StringIO.new('%PDF-1.4 proposta'), filename: 'SS-2026-000012.pdf', content_type: 'application/pdf')
     end
 
     def post_with_extras
-      described_class.post!(conversation: conversation, recipient: recipient, email: email, cc: ['luciano@scansolo.com.br'],
-                            attachments: [pdf], additional_attributes: { 'scansolo_origin' => 'proposal_email' })
+      described_class.post!(conversation: conversation, recipient: lead.email, email: email, cc: [recipient], attachments: [pdf],
+                            additional_attributes: { 'scansolo_origin' => 'proposal_email', 'scansolo_proposal_version_id' => version.id })
     end
 
     it 'creates 1 message with the attachment, cc_emails and additional_attributes' do
       message = post_with_extras
 
       expect(message.attachments.sole.file.blob.checksum).to eq(pdf.checksum)
-      expect(message.content_attributes).to include('cc_emails' => ['luciano@scansolo.com.br'], 'to_emails' => [recipient])
+      expect(message.content_attributes).to include('cc_emails' => [recipient], 'to_emails' => [lead.email])
       expect(message.additional_attributes).to include('scansolo_origin' => 'proposal_email')
       expect(conversation.messages.count).to eq(1)
     end
@@ -96,7 +105,7 @@ RSpec.describe ScanSolo::Quote::EmailThread do
       perform_enqueued_jobs(only: SendReplyJob) { post_with_extras }
 
       mail = ActionMailer::Base.deliveries.sole
-      expect(mail.cc).to eq(['luciano@scansolo.com.br'])
+      expect(mail).to have_attributes(to: [lead.email], cc: [recipient])
       expect(mail.attachments.sole).to have_attributes(mime_type: 'application/pdf', filename: 'SS-2026-000012.pdf')
     end
 
@@ -112,6 +121,56 @@ RSpec.describe ScanSolo::Quote::EmailThread do
 
       expect(message.content_attributes).not_to have_key('cc_emails')
       expect(message.attachments).to be_empty
+    end
+
+    describe 'refused recipients (correção de loops RF-09, CT-03)' do
+      let(:proposal_attributes) { { 'scansolo_origin' => 'proposal_email', 'scansolo_proposal_version_id' => version.id } }
+      let(:refusals) { ScanSolo::AuditEvent.where(event_type: 'quote_email.recipient_refused') }
+
+      {
+        'the lead with another origin' => lambda {
+          { recipient: lead.email, cc: [recipient], additional_attributes: proposal_attributes.merge('scansolo_origin' => 'quote_request_email') }
+        },
+        'the lead with a version never approved' => lambda {
+          version.update!(approved_at: nil)
+          { recipient: lead.email, cc: [recipient], additional_attributes: proposal_attributes }
+        },
+        'the lead with proposal_email and no version id' => lambda {
+          { recipient: lead.email, cc: [recipient], additional_attributes: { 'scansolo_origin' => 'proposal_email' } }
+        },
+        'the lead of an approved version without the commercial CC' => lambda {
+          { recipient: lead.email, additional_attributes: proposal_attributes }
+        },
+        'another address with an approved version' => lambda {
+          { recipient: 'outro@example.com', cc: [recipient], additional_attributes: proposal_attributes }
+        },
+        'another address without origin' => -> { { recipient: 'outro@example.com' } },
+        'the commercial with a CC' => lambda {
+          { recipient: recipient, cc: ['outro@example.com'], additional_attributes: { 'scansolo_origin' => 'quote_request_email' } }
+        }
+      }.each do |target, arguments|
+        it "refuses #{target}: 0 messages and 1 audit without an address" do
+          attributes = instance_exec(&arguments)
+          conversation
+
+          expect { described_class.post!(conversation: conversation, email: email, **attributes) }
+            .to(raise_error { |error| expect(error.class.name).to eq('CustomExceptions::ScanSolo::RecipientNotAllowed') })
+
+          expect(conversation.messages.count).to eq(0)
+          expect(refusals.sole).to have_attributes(
+            subject: conversation, payload: { 'origin' => attributes.dig(:additional_attributes, 'scansolo_origin') }
+          )
+          expect(refusals.sole.payload.to_json).not_to include('@')
+        end
+      end
+
+      it 'refuses every recipient of an account without a published config' do
+        other_conversation = create(:conversation)
+
+        expect { described_class.post!(conversation: other_conversation, recipient: recipient, email: email) }
+          .to(raise_error { |error| expect(error.class.name).to eq('CustomExceptions::ScanSolo::RecipientNotAllowed') })
+        expect(refusals.sole.subject).to eq(other_conversation)
+      end
     end
   end
 end

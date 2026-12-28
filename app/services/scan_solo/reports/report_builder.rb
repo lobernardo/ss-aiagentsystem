@@ -7,9 +7,15 @@
 # number of stalled opportunities (RNF-02). Read-only, and only ids, names,
 # stages, timestamps and classifier values leave this object: no phone,
 # e-mail or message content (RNF-01).
+#
+# Correção de loops RF-11: a request handed over to the commercial
+# (`aguardando_artur`) leaves nothing pending for the agent, so the
+# opportunity is active, never stalled. The list and the funnel counters come
+# from the same filtered records.
 class ScanSolo::Reports::ReportBuilder
   LEGACY_BULK_EVENT = 'quote_request.handled_manually'.freeze
   LEGACY_BULK_SKIP = 'legacy_bulk'.freeze
+  WITH_COMMERCIAL = 'aguardando_artur'.freeze
 
   def self.call(account:, period:, now: Time.current, source: 'live')
     new(account: account, period: period, now: now, source: source).call
@@ -55,13 +61,27 @@ class ScanSolo::Reports::ReportBuilder
     ScanSolo::PipelineOpportunity.where(account_id: account.id)
   end
 
-  def stalled_scope
-    ScanSolo::Pipeline::OpportunityQuery.stalled_scope(opportunities, as_of: now)
+  # The stalled opportunities, oldest activity first, each with its commercial status.
+  def stalled_statuses
+    @stalled_statuses ||=
+      ScanSolo::Pipeline::OpportunityQuery
+      .stalled_scope(opportunities, as_of: now)
+      .includes(:contact, :quote_request, :conversation_extension, proposal: :current_version,
+                                                                   cadence_enrollments: %i[cadence_definition attempts])
+      .order(Arel.sql("#{ScanSolo::Pipeline::OpportunityQuery::LAST_ACTIVITY_SQL} ASC"), :id)
+      .index_with { |opportunity| commercial_status(opportunity) }
+      .reject { |_, status| status == WITH_COMMERCIAL }
+  end
+
+  def commercial_status(opportunity)
+    ScanSolo::Reports::CommercialStatus.call(quote_request: opportunity.quote_request,
+                                             current_version: opportunity.proposal&.current_version,
+                                             escalated: opportunity.escalated_to_commercial?)
   end
 
   def funnel
     totals = opportunities.group(:stage).count
-    stalled_counts = stalled_scope.group(:stage).count
+    stalled_counts = stalled_statuses.keys.map(&:stage).tally
 
     ScanSolo::PipelineOpportunity.stages.keys.map do |stage|
       stalled_count = stalled_counts.fetch(stage, 0)
@@ -70,13 +90,9 @@ class ScanSolo::Reports::ReportBuilder
   end
 
   def stalled
-    records = stalled_scope.includes(:contact, :quote_request, :conversation_extension, proposal: :current_version,
-                                                                                        cadence_enrollments: %i[cadence_definition attempts])
-                           .order(Arel.sql("#{ScanSolo::Pipeline::OpportunityQuery::LAST_ACTIVITY_SQL} ASC"), :id)
-                           .to_a
-    legacy_bulk_ids = legacy_bulk_ids(records.map(&:id))
+    legacy_bulk_ids = legacy_bulk_ids(stalled_statuses.keys.map(&:id))
 
-    records.map { |opportunity| stalled_item(opportunity, legacy_bulk_ids.include?(opportunity.id)) }
+    stalled_statuses.map { |opportunity, status| stalled_item(opportunity, status, legacy_bulk_ids.include?(opportunity.id)) }
   end
 
   # The opportunities whose post-proposal cadence was cancelled by the bulk
@@ -89,10 +105,7 @@ class ScanSolo::Reports::ReportBuilder
                         .to_set
   end
 
-  def stalled_item(opportunity, legacy_bulk)
-    commercial_status = ScanSolo::Reports::CommercialStatus.call(quote_request: opportunity.quote_request,
-                                                                 current_version: opportunity.proposal&.current_version,
-                                                                 escalated: opportunity.escalated_to_commercial?)
+  def stalled_item(opportunity, commercial_status, legacy_bulk)
     reason = ScanSolo::Reports::StallReason.call(opportunity: opportunity, now: now, commercial_status: commercial_status,
                                                  legacy_bulk: legacy_bulk)
 

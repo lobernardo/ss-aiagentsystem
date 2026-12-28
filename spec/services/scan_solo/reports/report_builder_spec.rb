@@ -10,7 +10,6 @@ RSpec.describe ScanSolo::Reports::ReportBuilder do
   let(:now) { Time.utc(2026, 11, 8, 15, 0, 0) }
   let(:stalled_at) { now - 3.days }
   let(:account) { create(:account, scansolo_enabled: true) }
-  let(:other_account) { create(:account, scansolo_enabled: true) }
   # RF-07: anchor 2026-11-08 (Sunday) → [2026-11-02T03:00Z, 2026-11-09T03:00Z); W−1 = [2026-10-26T03:00Z, 2026-11-02T03:00Z).
   let(:period) { ScanSolo::Reports::Period.resolve(period: 'week', anchor: Date.new(2026, 11, 8)) }
   let(:em_contato_definition) { ScanSolo::CadenceDefinition.create!(stage: 'em_contato', version: 1, offsets: [24, 48]) }
@@ -92,18 +91,25 @@ RSpec.describe ScanSolo::Reports::ReportBuilder do
     let!(:never_wrote) { opportunity_with(stage: :em_contato, last_interaction: nil, created_at: now - 48.hours) }
     let!(:qualified) { opportunity_with(stage: :qualificado, last_interaction: stalled_at) }
     let!(:negotiating) { opportunity_with(stage: :negociacao, last_interaction: stalled_at) }
+    # Correção de loops RF-11: open request, no proposal → `aguardando_artur`, active and never stalled.
+    let!(:with_commercial) do
+      opportunity_with(stage: :qualificado, last_interaction: stalled_at).tap do |opportunity|
+        ScanSolo::QuoteRequest.create!(account: account, opportunity: opportunity, correlation_id: SecureRandom.uuid, sent_at: stalled_at)
+      end
+    end
 
     before do
       opportunity_with(stage: :novo_lead, last_interaction: now - 47.hours)
       opportunity_with(stage: :ganho, last_interaction: now - 30.days)
       opportunity_with(stage: :perdido, last_interaction: now - 30.days)
-      opportunity_with(stage: :novo_lead, last_interaction: stalled_at, target_account: other_account)
+      opportunity_with(stage: :novo_lead, last_interaction: stalled_at, target_account: create(:account, scansolo_enabled: true))
     end
 
-    it 'matches the RF-10 reference SQL, with 8 stages in enum order and terminal stages never stalled' do
-      sql = ActiveRecord::Base.sanitize_sql_array([<<~SQL.squish, { a: account.id, as_of: now }])
+    it 'matches the RF-10 reference SQL without aguardando_artur, with 8 stages in enum order and terminal stages never stalled' do
+      sql = ActiveRecord::Base.sanitize_sql_array([<<~SQL.squish, { a: account.id, as_of: now, with_commercial: with_commercial.id }])
         SELECT stage,
-               COUNT(*) FILTER (WHERE stage NOT IN (6, 7) AND COALESCE(last_customer_interaction_at, created_at) <= CAST(:as_of AS timestamp) - interval '48 hours'),
+               COUNT(*) FILTER (WHERE stage NOT IN (6, 7) AND id <> :with_commercial
+                                  AND COALESCE(last_customer_interaction_at, created_at) <= CAST(:as_of AS timestamp) - interval '48 hours'),
                COUNT(*)
         FROM scan_solo_pipeline_opportunities WHERE account_id = :a GROUP BY stage
       SQL
@@ -118,6 +124,7 @@ RSpec.describe ScanSolo::Reports::ReportBuilder do
       expect(funnel).to eq(expected)
       expect(funnel.pluck(:stage)).to eq(%w[novo_lead em_contato em_qualificacao qualificado proposta_enviada negociacao ganho perdido])
       expect(funnel.find { |row| row[:stage] == 'novo_lead' }).to eq(stage: 'novo_lead', active: 1, stalled: 1)
+      expect(funnel.find { |row| row[:stage] == 'qualificado' }).to eq(stage: 'qualificado', active: 1, stalled: 1)
       expect(funnel.find { |row| row[:stage] == 'proposta_enviada' }).to eq(stage: 'proposta_enviada', active: 0, stalled: 2)
       expect(funnel.find { |row| row[:stage] == 'ganho' }).to eq(stage: 'ganho', active: 1, stalled: 0)
       expect(funnel.find { |row| row[:stage] == 'perdido' }).to eq(stage: 'perdido', active: 1, stalled: 0)
@@ -135,6 +142,18 @@ RSpec.describe ScanSolo::Reports::ReportBuilder do
         expect(item[:stall_reason]).to eq(classifier_reason(opportunity, legacy_bulk: opportunity == legacy_bulk))
         expect(item[:suggested_action]).to eq(ScanSolo::Reports::StallReason::SUGGESTED_ACTIONS.fetch(item[:stall_reason]))
       end
+    end
+
+    it 'keeps an opportunity waiting for the commercial out of the stalled list and counter, as active (correção de loops RF-11)' do
+      before_reply = build_report
+      with_commercial.quote_request.update!(status: :replied)
+      after_reply = build_report
+
+      expect(before_reply[:stalled].pluck(:opportunity_id)).not_to include(with_commercial.id)
+      expect(before_reply[:stalled].pluck(:commercial_status)).not_to include('aguardando_artur')
+      expect(before_reply[:funnel]).to include(stage: 'qualificado', active: 1, stalled: 1)
+      expect(after_reply[:stalled]).to include(a_hash_including(opportunity_id: with_commercial.id, commercial_status: 'resposta_recebida'))
+      expect(after_reply[:funnel]).to include(stage: 'qualificado', active: 0, stalled: 2)
     end
 
     it 'shows the legacy bulk lead with proposta_manual_sem_cadencia and the single-action lead with the normal precedence' do

@@ -135,6 +135,15 @@ const kpis = computed(() => {
       previousValue: previous.responded.total,
       hint: cohortHint,
     },
+    // Snapshots saved before this indicator have no `undelivered`.
+    {
+      kpi: 'undelivered',
+      title: t('SCANSOLO.REPORTS.KPIS.UNDELIVERED'),
+      value: current.undelivered?.total ?? t('SCANSOLO.COMMON.NOT_AVAILABLE'),
+      previousValue:
+        previous.undelivered?.total ?? t('SCANSOLO.COMMON.NOT_AVAILABLE'),
+      hint: cohortHint,
+    },
     {
       kpi: 'first_response',
       title: t('SCANSOLO.REPORTS.KPIS.FIRST_RESPONSE'),

@@ -602,7 +602,7 @@ describe('OpportunityDetail', () => {
       ).toBe('Motivo da rejeição: Valor acima do combinado');
       expect(
         wrapper.find('[data-testid="opportunity-commercial-status"]').text()
-      ).toBe('Aguardando o Artur');
+      ).toBe('Entregue ao comercial');
     });
   });
   describe('UI-07 / UI-08: commercial status, forwarding date and manual action', () => {

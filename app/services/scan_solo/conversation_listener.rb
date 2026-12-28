@@ -18,9 +18,9 @@
 # Assignment changes only create activity messages, so they never get here.
 #
 # Delivery (CT-09): a cadence/proposal/manual-lead template message, the
-# proposal e-mail, the proposal WhatsApp notice or the quote request/update
-# e-mail (RF-18 case B) ScanSolo created is
-# reconciled on creation and on every native update (status, `source_id`) by
+# proposal e-mail, the proposal WhatsApp notice, the quote request/update
+# e-mail (RF-18 case B) or the AI reply (correção de loops RF-08) ScanSolo
+# created is reconciled on creation and on every native update (status, `source_id`) by
 # ScanSolo::Messaging::DeliveryReconciler (RF-27, RF-41, RF-13). This runs
 # ahead of the eligibility gate -- the evidence of a message already sent
 # must be recorded even if the inbox left the allowlist meanwhile -- and is
@@ -35,7 +35,7 @@
 class ScanSolo::ConversationListener < BaseListener
   IMPLICIT_TAKEOVER_REASON = 'Resposta humana na conversa'.freeze
   LEAD_ATTACHMENT_TYPES = %i[image audio video file location].freeze
-  TEMPLATE_ORIGINS = %w[cadence proposal manual_lead proposal_email proposal_notice quote_request_email quote_request_update].freeze
+  TEMPLATE_ORIGINS = %w[cadence proposal manual_lead proposal_email proposal_notice quote_request_email quote_request_update ai].freeze
 
   def message_created(event)
     message = event.data[:message]

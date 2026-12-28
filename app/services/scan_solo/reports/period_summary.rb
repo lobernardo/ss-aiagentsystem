@@ -25,7 +25,8 @@ class ScanSolo::Reports::PeriodSummary
 
   # Cohort = opportunities created in the period. I = first non-private
   # incoming message of the conversation; R = first non-private outgoing
-  # message after I. Only opportunities with R are in the sample.
+  # message after I not marked `failed` (messages.status 3, correção de loops
+  # RF-08). Only opportunities with R are in the sample.
   FIRST_RESPONSE_SQL = <<~SQL.squish.freeze
     SELECT COUNT(*) AS responded,
            percentile_cont(0.5) WITHIN GROUP (ORDER BY minutes) AS median,
@@ -42,12 +43,34 @@ class ScanSolo::Reports::PeriodSummary
         SELECT MIN(messages.created_at) AS created_at FROM messages
         WHERE messages.conversation_id = opportunities.conversation_id
           AND messages.message_type = 1 AND messages.private = false
+          AND messages.status IS DISTINCT FROM 3
           AND messages.created_at > first_inbound.created_at
       ) first_response
       WHERE opportunities.account_id = :account_id
         AND opportunities.created_at >= :starts_at AND opportunities.created_at < :ends_at
         AND first_response.created_at IS NOT NULL
     ) samples
+  SQL
+
+  # Correção de loops RF-08: same cohort and I; the leads whose non-private
+  # outgoing messages after I all `failed`, so nothing reached them.
+  UNDELIVERED_SQL = <<~SQL.squish.freeze
+    SELECT COUNT(*) FROM (
+      SELECT opportunities.id
+      FROM scan_solo_pipeline_opportunities opportunities
+      CROSS JOIN LATERAL (
+        SELECT MIN(messages.created_at) AS created_at FROM messages
+        WHERE messages.conversation_id = opportunities.conversation_id
+          AND messages.message_type = 0 AND messages.private = false
+      ) first_inbound
+      JOIN messages ON messages.conversation_id = opportunities.conversation_id
+        AND messages.message_type = 1 AND messages.private = false
+        AND messages.created_at > first_inbound.created_at
+      WHERE opportunities.account_id = :account_id
+        AND opportunities.created_at >= :starts_at AND opportunities.created_at < :ends_at
+      GROUP BY opportunities.id
+      HAVING BOOL_AND(messages.status IS NOT DISTINCT FROM 3)
+    ) undelivered
   SQL
 
   # Distinct opportunities that entered `qualificado` in the period: stage
@@ -83,6 +106,7 @@ class ScanSolo::Reports::PeriodSummary
     {
       new_leads: new_leads,
       **responses,
+      undelivered: { total: select_value(UNDELIVERED_SQL) },
       ai_turns: { by_status: ai_turns_by_status, by_reason: ai_turns_by_reason },
       inbound_without_turn: { total: inbound_without_turn },
       cadence_attempts: { by_result: cadence_attempts_by_result, by_block_reason: cadence_attempts_by_block_reason },

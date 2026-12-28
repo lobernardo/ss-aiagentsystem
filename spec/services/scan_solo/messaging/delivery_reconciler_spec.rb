@@ -217,6 +217,53 @@ RSpec.describe ScanSolo::Messaging::DeliveryReconciler do
     end
   end
 
+  describe 'AI reply (correção de loops RF-08, CT-02)' do
+    let(:message) { template_message(origin: 'ai') }
+    let(:notes) { conversation.messages.where(private: true) }
+    let(:failures) { ScanSolo::AuditEvent.where(subject: opportunity, event_type: 'ai_reply.delivery_failed') }
+
+    before { opportunity }
+
+    it 'posts 1 private note and records 1 audit across 2 reconciliations, without sending again' do
+      message.update!(status: :failed, external_error: '131047: Re-engagement message')
+
+      expect { 2.times { described_class.call(message: message) } }.not_to(change { conversation.messages.where(private: false).count })
+
+      expect(notes.sole.content).to eq(I18n.t('scan_solo.delivery.ai_reply_failed', reason: '131047: Re-engagement message'))
+      expect(failures.sole.payload).to eq('message_id' => message.id, 'external_error' => '131047: Re-engagement message')
+    end
+
+    it 'records each failed message on its own' do
+      other = template_message(origin: 'ai')
+      [message, other].each do |reply|
+        reply.update!(status: :failed, external_error: 'erro')
+        described_class.call(message: reply)
+      end
+
+      expect(notes.count).to eq(2)
+      expect(failures.count).to eq(2)
+    end
+
+    it 'truncates in the note an error longer than 200 characters' do
+      message.update!(status: :failed, external_error: 'x' * 300)
+
+      described_class.call(message: message)
+
+      expect(notes.sole.content).to eq(I18n.t('scan_solo.delivery.ai_reply_failed', reason: "#{'x' * 197}..."))
+    end
+
+    %w[sent delivered read].each do |status|
+      it "writes nothing for an accepted reply with status #{status}" do
+        message.update!(status: status, source_id: 'wamid.accepted')
+
+        described_class.call(message: message)
+
+        expect(notes.count).to eq(0)
+        expect(failures.count).to eq(0)
+      end
+    end
+  end
+
   describe 'quote request and update e-mails (RF-18 case B)' do
     let(:email_conversation) { create(:conversation, account: account, inbox: create(:channel_email, account: account).inbox) }
     let!(:quote_request) do

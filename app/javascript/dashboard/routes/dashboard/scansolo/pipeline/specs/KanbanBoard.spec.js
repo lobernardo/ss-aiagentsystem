@@ -282,7 +282,7 @@ describe('KanbanBoard', () => {
         'Campinas/SP'
       );
       expect(card.find('[data-testid="card-commercial-status"]').text()).toBe(
-        'Aguardando o Artur'
+        'Entregue ao comercial'
       );
     });
 
@@ -493,7 +493,7 @@ describe('KanbanBoard', () => {
       ).toEqual([
         'Todas',
         'Não encaminhado',
-        'Aguardando o Artur',
+        'Entregue ao comercial',
         'Resposta recebida',
         'Proposta em aprovação',
         'Proposta enviada',

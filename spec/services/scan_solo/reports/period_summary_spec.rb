@@ -49,6 +49,7 @@ RSpec.describe ScanSolo::Reports::PeriodSummary do
       new_leads: { total: 0, by_source: { website: 0, manual: 0, nao_informada: 0 } },
       responded: { total: 0 },
       first_response_minutes: { median: nil, p90: nil },
+      undelivered: { total: 0 },
       ai_turns: { by_status: { pending: 0, suppressed: 0, succeeded: 0, failed: 0 }, by_reason: [] },
       inbound_without_turn: { total: 0 },
       cadence_attempts: { by_result: { scheduled: 0, dispatched: 0, sent: 0, skipped: 0, failed: 0, cancelled: 0 }, by_block_reason: [] },
@@ -148,6 +149,54 @@ RSpec.describe ScanSolo::Reports::PeriodSummary do
 
       expect(summary[:responded][:total]).to eq(count)
       expect(summary[:first_response_minutes]).to eq(median: median.to_f, p90: p90.to_f)
+    end
+  end
+
+  describe 'undelivered replies (correção de loops RF-08)' do
+    # One lead of the cohort, answered by the given outgoing statuses, 10 minutes apart.
+    def lead_answered_with(*statuses, created_at: inside, target_account: account)
+      opportunity = opportunity_at(created_at, target_account: target_account)
+      message_at(opportunity, :incoming, inside)
+      statuses.each_with_index { |status, index| message_at(opportunity, :outgoing, inside + ((index + 1) * 10).minutes, status: status) }
+      opportunity
+    end
+
+    it 'counts a lead whose only reply failed as undelivered, not as responded' do
+      lead_answered_with(:failed)
+
+      expect(summary).to include(responded: { total: 0 }, undelivered: { total: 1 }, first_response_minutes: { median: nil, p90: nil })
+    end
+
+    it 'counts a lead with a failed and then a delivered reply as responded, timing only the delivered one' do
+      lead_answered_with(:failed, :delivered)
+
+      expect(summary).to include(responded: { total: 1 }, undelivered: { total: 0 }, first_response_minutes: { median: 20.0, p90: 20.0 })
+    end
+
+    it 'counts a lead once when every reply failed and ignores private notes, earlier messages, unanswered leads and other scopes' do
+      all_failed = lead_answered_with(:failed, :failed)
+      message_at(all_failed, :outgoing, inside + 1.minute, private: true)
+      message_at(all_failed, :outgoing, inside - 1.minute)
+      lead_answered_with
+      lead_answered_with(:failed, created_at: before_period)
+      lead_answered_with(:failed, target_account: other_account)
+
+      expect(summary[:undelivered]).to eq(total: 1)
+    end
+
+    it 'adds exactly 1 query, whatever the number of leads' do
+      statements = []
+      callback = ->(*, payload) { statements << payload[:sql] unless payload[:name] == 'SCHEMA' }
+      counts = [1, 5].map do |leads|
+        leads.times { lead_answered_with(:failed) }
+        statements.clear
+        ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') { summary }
+        expect(statements.count { |sql| sql.include?('BOOL_AND') }).to eq(1)
+        statements.size
+      end
+
+      # The 10 indicator queries that existed before `undelivered`, plus its own.
+      expect(counts).to eq([11, 11])
     end
   end
 

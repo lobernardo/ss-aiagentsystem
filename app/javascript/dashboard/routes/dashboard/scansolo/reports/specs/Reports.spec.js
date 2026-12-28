@@ -33,6 +33,7 @@ const buildSummary = base => ({
     by_source: { website: base - 1, manual: 1, nao_informada: 0 },
   },
   responded: { total: base + 1 },
+  undelivered: { total: base + 9 },
   first_response_minutes: { median: base + 2, p90: null },
   ai_turns: {
     by_status: { pending: 0, suppressed: 1, succeeded: base + 3, failed: 2 },
@@ -227,6 +228,7 @@ describe('Reports', () => {
       const headline = {
         new_leads: ['10', '20'],
         responded: ['11', '21'],
+        undelivered: ['19', '29'],
         qualified: ['16', '26'],
         forwarded: ['17', '27'],
         inbound_without_turn: ['14', '24'],
@@ -271,6 +273,32 @@ describe('Reports', () => {
       expect(
         kpiItem(wrapper, 'proposals', 'awaiting_approval').text()
       ).toContain('Aguardando aprovação');
+    });
+
+    it('titles the undelivered KPI and shows "—" for a snapshot saved without it', async () => {
+      const consoleError = vi.spyOn(console, 'error');
+      const consoleWarn = vi.spyOn(console, 'warn');
+      const { undelivered: _current, ...summary } = buildSummary(10);
+      const { undelivered: _previous, ...previousSummary } = buildSummary(20);
+      const report = buildReport({ source: 'snapshot', summary });
+      ScanSoloReportsAPI.get.mockResolvedValue({
+        data: {
+          ...report,
+          previous: { ...report.previous, summary: previousSummary },
+        },
+      });
+      const wrapper = await mountReports();
+
+      const card = kpi(wrapper, 'undelivered');
+      expect(card.text()).toContain('Leads com resposta não entregue');
+      expect(card.find('[data-testid="report-kpi-value"]').text()).toBe('—');
+      expect(card.find('[data-testid="report-kpi-previous"]').text()).toBe(
+        'Período anterior: —'
+      );
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(consoleWarn).not.toHaveBeenCalled();
+      consoleError.mockRestore();
+      consoleWarn.mockRestore();
     });
 
     it('shows no frozen-data notice for a live report', async () => {
@@ -334,12 +362,12 @@ describe('Reports', () => {
       const artur = row(wrapper, 11);
       expect(
         artur.find('[data-testid="stalled-commercial-status"]').text()
-      ).toBe('Aguardando o Artur');
+      ).toBe('Entregue ao comercial');
       expect(artur.find('[data-testid="stalled-reason"]').text()).toBe(
-        'Aguardando o Artur'
+        'Entregue ao comercial'
       );
       expect(artur.find('[data-testid="stalled-action"]').text()).toBe(
-        'Cobrar resposta do Artur'
+        'Nenhuma: atendimento com o comercial'
       );
 
       const manual = row(wrapper, 12);

@@ -33,8 +33,15 @@
 # its e-mail thread gets, right away, 1 private note + 1
 # `quote_request.delivery_failed` through ScanSolo::Quote::DeliveryFailureService,
 # idempotent per message.
+#
+# Correção de loops RF-08 / CT-02: an AI reply marked `failed` is never sent
+# again; the lead's conversation gets 1 private note with the provider error
+# and the opportunity 1 `ai_reply.delivery_failed` audit, idempotent per
+# message. An accepted AI reply writes nothing.
 class ScanSolo::Messaging::DeliveryReconciler
   MANUAL_LEAD_FAILED_EVENT = 'pipeline.manual_lead_template_failed'.freeze
+  AI_REPLY_FAILED_EVENT = 'ai_reply.delivery_failed'.freeze
+  AI_REPLY_ERROR_LIMIT = 200
   SOURCE_ID_CHANNELS = [Channel::Whatsapp, Channel::Email].freeze
   QUOTE_ORIGINS = %w[quote_request_email quote_request_update].freeze
 
@@ -54,6 +61,7 @@ class ScanSolo::Messaging::DeliveryReconciler
     return unless outcome == :failed
 
     record_manual_lead_failure if origin == 'manual_lead'
+    record_ai_reply_failure if origin == 'ai'
     record_quote_failure if QUOTE_ORIGINS.include?(origin)
   end
 
@@ -127,13 +135,28 @@ class ScanSolo::Messaging::DeliveryReconciler
   end
 
   def record_manual_lead_failure
+    record_failure_once(MANUAL_LEAD_FAILED_EVENT)
+  end
+
+  def record_ai_reply_failure
+    record_failure_once(AI_REPLY_FAILED_EVENT) do
+      Messages::MessageBuilder.new(
+        nil, message.conversation,
+        { content: I18n.t('scan_solo.delivery.ai_reply_failed', reason: external_error.truncate(AI_REPLY_ERROR_LIMIT)), private: true }
+      ).perform
+    end
+  end
+
+  # 1 audit per message on the conversation's opportunity; the block runs with it.
+  def record_failure_once(event_type)
     opportunity = ScanSolo::PipelineOpportunity.find_by!(conversation_id: message.conversation_id)
     opportunity.with_lock do
-      next if ScanSolo::AuditEvent.where(subject: opportunity, event_type: MANUAL_LEAD_FAILED_EVENT)
+      next if ScanSolo::AuditEvent.where(subject: opportunity, event_type: event_type)
                                   .exists?(['payload @> ?', { message_id: message.id }.to_json])
 
+      yield if block_given?
       ScanSolo::AuditLogger.record!(
-        subject: opportunity, event_type: MANUAL_LEAD_FAILED_EVENT, correlation_id: SecureRandom.uuid,
+        subject: opportunity, event_type: event_type, correlation_id: SecureRandom.uuid,
         payload: { message_id: message.id, external_error: external_error }
       )
     end

@@ -14,7 +14,8 @@
 #   valid CT-04 block marks the request `replied` with its commercial data and
 #   then, after commit, requests the generation (RF-24); an invalid one marks
 #   it `correction_requested` and, after commit, posts the correction in the
-#   request thread (RF-18). The read is deterministic, never an LLM (RF-21).
+#   request thread, to the published commercial recipient whoever replied
+#   (RF-18, correção de loops RF-09). The read is deterministic, never an LLM (RF-21).
 # - The accepted message itself, read again (job retry after a failed
 #   generation), is not a late reply: it requests the generation again while
 #   the request has no version other than rejected ones (RF-07), and is a
@@ -51,7 +52,7 @@ class ScanSolo::Quote::ReplyProcessor
     case outcome
     when :late_reply then record_pending!(message: message, kind: :late_reply, quote_request: quote_request)
     when :accepted, :retry then request_generation!(quote_request)
-    when :rejected then post_correction!(quote_request, message, result)
+    when :rejected then post_correction!(quote_request, result)
     end
   end
 
@@ -99,9 +100,9 @@ class ScanSolo::Quote::ReplyProcessor
       raise
     end
 
-    def post_correction!(quote_request, message, result)
+    def post_correction!(quote_request, result)
       ScanSolo::Quote::EmailThread.post!(
-        conversation: quote_request.email_conversation, recipient: message.sender.email,
+        conversation: quote_request.email_conversation, recipient: ScanSolo::Quote::Mailbox.resolve!(quote_request.account).recipient,
         email: ScanSolo::Quote::EmailComposer.correction(problems: result.problems)
       )
     end

@@ -37,8 +37,8 @@ RSpec.describe ScanSolo::Commercial::EscalationService do
     ScanSolo::AuditEvent.where(subject: opportunity, event_type: 'commercial.escalation_refused')
   end
 
-  def other_turn
-    other_message = create(:message, account: account, conversation: conversation, message_type: :incoming, content: 'Quero um humano')
+  def other_turn(content: 'Quero um humano')
+    other_message = create(:message, account: account, conversation: conversation, message_type: :incoming, content: content)
     ScanSolo::AiTurn.create!(message: other_message, conversation: conversation, correlation_id: SecureRandom.uuid)
   end
 
@@ -219,6 +219,76 @@ RSpec.describe ScanSolo::Commercial::EscalationService do
 
       expect(opportunity.reload.email_redirect_count).to eq(0)
       expect(refusal_events.count).to eq(0)
+    end
+  end
+
+  describe 'request for a person before qualificado (correção de loops RF-05)' do
+    let(:stage) { :em_qualificacao }
+    let(:email_redirect_count) { 0 }
+
+    it 'refuses the 1st request and approves the 2nd one, from another turn, without moving the stage' do
+      expect(escalate(reason: 'pedido_humano')).to eq(escalated: false, refusal: 'etapa_nao_qualificada', email_redirect_count: 0)
+      expect(opportunity.reload).to have_attributes(escalated_to_commercial_at: nil, escalation_reason: nil)
+
+      expect(escalate(reason: 'pedido_humano', with_turn: other_turn)).to include(escalated: true, reason: 'pedido_humano')
+
+      expect(opportunity.reload).to have_attributes(escalated_to_commercial_at: be_present, escalation_reason: 'pedido_humano',
+                                                    stage: 'em_qualificacao', email_redirect_count: 0)
+      expect(escalation_events.sole.payload).to include('reason' => 'pedido_humano', 'stage' => 'em_qualificacao')
+      expect(refusal_events.count).to eq(1)
+      expect(ScanSolo::Notifications::Publisher).to have_received(:call).with(event: 'commercial.escalated', payload: anything).once
+    end
+
+    it 'keeps the same refusal on a 2nd call of the turn of the 1st request' do
+      2.times { escalate(reason: 'pedido_humano') }
+
+      expect(refusal_events.count).to eq(1)
+      expect(escalation_events.count).to eq(0)
+    end
+
+    it 'keeps refusing a different reason after a request for a person' do
+      escalate(reason: 'pedido_humano')
+
+      expect(escalate(reason: 'assunto_orcamento', with_turn: other_turn)).to include(refusal: 'etapa_nao_qualificada')
+      expect(escalation_events.count).to eq(0)
+    end
+
+    it 'does not count a refusal of another reason as the 1st request' do
+      escalate(reason: 'assunto_orcamento')
+
+      expect(escalate(reason: 'pedido_humano', with_turn: other_turn)).to include(refusal: 'etapa_nao_qualificada')
+    end
+
+    it 'does not count an older refusal recorded for an identity question as the 1st request' do
+      identity_turn = other_turn(content: 'Estou conversando com inteligência artificial?')
+      ScanSolo::AuditEvent.create!(
+        subject: opportunity, event_type: 'commercial.escalation_refused', correlation_id: identity_turn.correlation_id,
+        payload: { reason: 'pedido_humano', refusal: 'etapa_nao_qualificada', message_id: identity_turn.message_id }
+      )
+
+      expect(escalate(reason: 'pedido_humano')).to include(escalated: false, refusal: 'etapa_nao_qualificada')
+      expect(escalation_events.count).to eq(0)
+    end
+  end
+
+  describe 'identity question signalled as pedido_humano (correção de loops RF-06)' do
+    let(:email_redirect_count) { 0 }
+
+    %i[em_qualificacao qualificado negociacao].each do |any_stage|
+      context "with stage #{any_stage} and the quote request sent" do
+        let(:stage) { any_stage }
+
+        it 'records no audit, no mark and no counter change, however many times it is asked' do
+          2.times do
+            result = escalate(reason: 'pedido_humano', with_turn: other_turn(content: 'Estou conversando com inteligência artificial?'))
+            expect(result).to eq(escalated: false, refusal: 'none', email_redirect_count: 0)
+          end
+
+          expect(ScanSolo::AuditEvent.where(subject: opportunity).where('event_type LIKE ?', 'commercial.%').count).to eq(0)
+          expect(opportunity.reload).to have_attributes(escalated_to_commercial_at: nil, email_redirect_count: 0, stage: any_stage.to_s)
+          expect(ScanSolo::Notifications::Publisher).not_to have_received(:call)
+        end
+      end
     end
   end
 

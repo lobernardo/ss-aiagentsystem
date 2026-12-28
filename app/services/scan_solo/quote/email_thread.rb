@@ -9,7 +9,17 @@
 # the mailer), ActiveStorage blobs created as attachments of the same message
 # (so `SendReplyJob` already sees them) and the message
 # `additional_attributes` (CT-05, CT-06).
+#
+# Correção de loops RF-09 / CT-03: `post!` is the single send point of the
+# quote inbox, so the allowed recipients are enforced here, failing closed:
+# (a) the published `quote_recipient_email`, without CC; (b) the proposal
+# e-mail of a version approved by a human, to the lead of its opportunity with
+# the published recipient in CC. Anything else records 1
+# `quote_email.recipient_refused` (no address in the payload) and raises before
+# any message exists.
 class ScanSolo::Quote::EmailThread
+  RECIPIENT_REFUSED_EVENT = 'quote_email.recipient_refused'.freeze
+
   def self.open!(inbox:, recipient:, subject:, marker:)
     contact_inbox = ContactInboxWithContactBuilder.new(
       inbox: inbox, source_id: recipient,
@@ -27,6 +37,8 @@ class ScanSolo::Quote::EmailThread
     # rubocop:enable Metrics/ParameterLists
     raise CustomExceptions::ScanSolo::DeliveryInsideTransaction if ActiveRecord::Base.connection.current_transaction.joinable?
 
+    ensure_recipient_allowed!(conversation, recipient, cc, additional_attributes)
+
     content_attributes = { to_emails: [recipient], email: { html_content: { reply: email.html } } }
     content_attributes[:cc_emails] = cc if cc.present?
     message = conversation.messages.new(
@@ -36,5 +48,28 @@ class ScanSolo::Quote::EmailThread
     attachments.each { |blob| message.attachments.new(account_id: conversation.account_id, file_type: :file, file: blob) }
     message.save!
     message
+  end
+
+  class << self
+    private
+
+    def ensure_recipient_allowed!(conversation, recipient, cc, additional_attributes)
+      published = ScanSolo::AiAgentConfig.published_for(conversation.account)&.quote_recipient_email
+      return if published.present? && [[published, []], [approved_proposal_recipient(additional_attributes), [published]]].include?([recipient, cc])
+
+      ScanSolo::AuditLogger.record!(
+        subject: conversation, event_type: RECIPIENT_REFUSED_EVENT, correlation_id: SecureRandom.uuid,
+        payload: { origin: additional_attributes['scansolo_origin'] }
+      )
+      raise CustomExceptions::ScanSolo::RecipientNotAllowed
+    end
+
+    # The lead e-mail of an approved proposal version, or false for any other message.
+    def approved_proposal_recipient(additional_attributes)
+      return false unless additional_attributes['scansolo_origin'] == ScanSolo::Proposal::DeliveryService::ORIGIN
+
+      version = ScanSolo::ProposalVersion.find_by(id: additional_attributes['scansolo_proposal_version_id'])
+      version&.approved_at.present? && version.proposal.opportunity.contact.email
+    end
   end
 end

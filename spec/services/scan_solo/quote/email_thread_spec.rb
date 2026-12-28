@@ -76,7 +76,7 @@ RSpec.describe ScanSolo::Quote::EmailThread do
   end
 
   describe 'CC, attachments and origin attributes (CT-05, CT-06)' do
-    let(:lead) { create(:contact, account: account, email: 'ana@solar.example') }
+    let(:lead) { create(:contact, account: account, email: 'lead@example.com') }
     let(:opportunity) do
       ScanSolo::PipelineOpportunity.create!(account: account, contact: lead, stage: :qualificado,
                                             conversation: create(:conversation, account: account, contact: lead))

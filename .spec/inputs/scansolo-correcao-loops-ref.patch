@@ -1,0 +1,1238 @@
+diff --git a/app/javascript/dashboard/i18n/locale/en/scansolo.json b/app/javascript/dashboard/i18n/locale/en/scansolo.json
+index dcef4ca..de4dc67 100644
+--- a/app/javascript/dashboard/i18n/locale/en/scansolo.json
++++ b/app/javascript/dashboard/i18n/locale/en/scansolo.json
+@@ -712,7 +712,7 @@
+     },
+     "COMMERCIAL_STATUS": {
+       "NAO_ENCAMINHADO": "Não encaminhado",
+-      "AGUARDANDO_ARTUR": "Aguardando o Artur",
++      "AGUARDANDO_ARTUR": "Entregue ao comercial",
+       "RESPOSTA_RECEBIDA": "Resposta recebida",
+       "PROPOSTA_EM_APROVACAO": "Proposta em aprovação",
+       "PROPOSTA_ENVIADA": "Proposta enviada",
+@@ -738,6 +738,7 @@
+           "NAO_INFORMADA": "Não informada"
+         },
+         "RESPONDED": "Leads respondidos",
++        "UNDELIVERED": "Leads com resposta não entregue",
+         "FIRST_RESPONSE": "Tempo até a 1ª resposta",
+         "MEDIAN": "Mediana",
+         "P90": "P90",
+@@ -776,7 +777,7 @@
+       },
+       "STALL_REASONS": {
+         "EM_ATENDIMENTO_HUMANO": "Em atendimento humano",
+-        "AGUARDANDO_ARTUR": "Aguardando o Artur",
++        "AGUARDANDO_ARTUR": "Entregue ao comercial",
+         "CADENCIA_BLOQUEADA_TEMPLATE_META": "Cadência bloqueada por template da Meta",
+         "FOLLOWUP_VENCIDO_NAO_ENVIADO": "Follow-up vencido não enviado",
+         "PROPOSTA_MANUAL_SEM_CADENCIA": "Proposta manual sem cadência",
+@@ -788,7 +789,7 @@
+       },
+       "SUGGESTED_ACTIONS": {
+         "EM_ATENDIMENTO_HUMANO": "Assumir ou devolver à IA",
+-        "AGUARDANDO_ARTUR": "Cobrar resposta do Artur",
++        "AGUARDANDO_ARTUR": "Nenhuma: atendimento com o comercial",
+         "CADENCIA_BLOQUEADA_TEMPLATE_META": "Corrigir template na Meta",
+         "FOLLOWUP_VENCIDO_NAO_ENVIADO": "Verificar envio da cadência",
+         "PROPOSTA_MANUAL_SEM_CADENCIA": "Acompanhar com o Artur",
+diff --git a/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/KanbanBoard.spec.js b/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/KanbanBoard.spec.js
+index 3f23dc5..a80961e 100644
+--- a/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/KanbanBoard.spec.js
++++ b/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/KanbanBoard.spec.js
+@@ -282,7 +282,7 @@ describe('KanbanBoard', () => {
+         'Campinas/SP'
+       );
+       expect(card.find('[data-testid="card-commercial-status"]').text()).toBe(
+-        'Aguardando o Artur'
++        'Entregue ao comercial'
+       );
+     });
+ 
+@@ -493,7 +493,7 @@ describe('KanbanBoard', () => {
+       ).toEqual([
+         'Todas',
+         'Não encaminhado',
+-        'Aguardando o Artur',
++        'Entregue ao comercial',
+         'Resposta recebida',
+         'Proposta em aprovação',
+         'Proposta enviada',
+diff --git a/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/OpportunityDetail.spec.js b/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/OpportunityDetail.spec.js
+index fa4143a..835bd3f 100644
+--- a/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/OpportunityDetail.spec.js
++++ b/app/javascript/dashboard/routes/dashboard/scansolo/pipeline/specs/OpportunityDetail.spec.js
+@@ -602,7 +602,7 @@ describe('OpportunityDetail', () => {
+       ).toBe('Motivo da rejeição: Valor acima do combinado');
+       expect(
+         wrapper.find('[data-testid="opportunity-commercial-status"]').text()
+-      ).toBe('Aguardando o Artur');
++      ).toBe('Entregue ao comercial');
+     });
+   });
+   describe('UI-07 / UI-08: commercial status, forwarding date and manual action', () => {
+diff --git a/app/javascript/dashboard/routes/dashboard/scansolo/reports/Reports.vue b/app/javascript/dashboard/routes/dashboard/scansolo/reports/Reports.vue
+index 4770067..c43e18f 100644
+--- a/app/javascript/dashboard/routes/dashboard/scansolo/reports/Reports.vue
++++ b/app/javascript/dashboard/routes/dashboard/scansolo/reports/Reports.vue
+@@ -135,6 +135,15 @@ const kpis = computed(() => {
+       previousValue: previous.responded.total,
+       hint: cohortHint,
+     },
++    {
++      // Weekly snapshots saved before this count existed do not carry it.
++      kpi: 'undelivered',
++      title: t('SCANSOLO.REPORTS.KPIS.UNDELIVERED'),
++      value: current.undelivered?.total ?? t('SCANSOLO.COMMON.NOT_AVAILABLE'),
++      previousValue:
++        previous.undelivered?.total ?? t('SCANSOLO.COMMON.NOT_AVAILABLE'),
++      hint: cohortHint,
++    },
+     {
+       kpi: 'first_response',
+       title: t('SCANSOLO.REPORTS.KPIS.FIRST_RESPONSE'),
+diff --git a/app/javascript/dashboard/routes/dashboard/scansolo/reports/specs/Reports.spec.js b/app/javascript/dashboard/routes/dashboard/scansolo/reports/specs/Reports.spec.js
+index e66ccf9..9d79a28 100644
+--- a/app/javascript/dashboard/routes/dashboard/scansolo/reports/specs/Reports.spec.js
++++ b/app/javascript/dashboard/routes/dashboard/scansolo/reports/specs/Reports.spec.js
+@@ -33,6 +33,7 @@ const buildSummary = base => ({
+     by_source: { website: base - 1, manual: 1, nao_informada: 0 },
+   },
+   responded: { total: base + 1 },
++  undelivered: { total: base + 5 },
+   first_response_minutes: { median: base + 2, p90: null },
+   ai_turns: {
+     by_status: { pending: 0, suppressed: 1, succeeded: base + 3, failed: 2 },
+@@ -227,6 +228,7 @@ describe('Reports', () => {
+       const headline = {
+         new_leads: ['10', '20'],
+         responded: ['11', '21'],
++        undelivered: ['15', '25'],
+         qualified: ['16', '26'],
+         forwarded: ['17', '27'],
+         inbound_without_turn: ['14', '24'],
+@@ -334,12 +336,12 @@ describe('Reports', () => {
+       const artur = row(wrapper, 11);
+       expect(
+         artur.find('[data-testid="stalled-commercial-status"]').text()
+-      ).toBe('Aguardando o Artur');
++      ).toBe('Entregue ao comercial');
+       expect(artur.find('[data-testid="stalled-reason"]').text()).toBe(
+-        'Aguardando o Artur'
++        'Entregue ao comercial'
+       );
+       expect(artur.find('[data-testid="stalled-action"]').text()).toBe(
+-        'Cobrar resposta do Artur'
++        'Nenhuma: atendimento com o comercial'
+       );
+ 
+       const manual = row(wrapper, 12);
+diff --git a/app/services/scan_solo/actions/qualification_field_action.rb b/app/services/scan_solo/actions/qualification_field_action.rb
+index 5284e31..1c7490a 100644
+--- a/app/services/scan_solo/actions/qualification_field_action.rb
++++ b/app/services/scan_solo/actions/qualification_field_action.rb
+@@ -21,6 +21,8 @@
+ #   never mirrored (proposta-template-local RF-32).
+ # - A published required label outside the catalog is only mirrored; any
+ #   other key is never persisted and is reported verbatim (RF-11).
++# - The e-mail given only for sending the proposal is also the main `email`
++#   when the lead state has none (correção de loops RF-02).
+ # All accepted pairs of a call land in a single contact save.
+ #
+ # RF-15: a call carrying a required field on an em_contato opportunity
+@@ -87,18 +89,26 @@ class ScanSolo::Actions::QualificationFieldAction
+   private
+ 
+   attr_reader :params, :actor, :turn, :opportunity, :contact, :config, :writer, :updated_fields, :not_applied_fields,
+-              :unrecognized_fields, :state_changes, :accepted_keys, :native_fields, :custom_values
++              :unrecognized_fields, :state_changes, :accepted_keys, :native_fields, :custom_values, :delivery_email
+ 
+   def write_fields!
+     (params[:fields] || {}).each do |key, entry|
+       value, status = entry.is_a?(Hash) ? entry.values_at(:value, :status) : [entry, 'confirmado']
+       assign_field(key.to_s, value, status)
+     end
++    fill_main_email!
+     drop_invalid_native_fields
+     contact.custom_attributes = contact.custom_attributes.merge(custom_values) if custom_values.present?
+     contact.save! if contact.changed?
+   end
+ 
++  # Runs after every pair, so an `email` of the same call always wins.
++  def fill_main_email!
++    return if delivery_email.nil? || writer.answered?('email')
++
++    write_state_field('email', 'email', *delivery_email)
++  end
++
+   def required_keys
+     @required_keys ||= ScanSolo::Qualification::FieldResolver.call(opportunity: opportunity, config: config).required_canonical_keys
+   end
+@@ -119,6 +129,7 @@ class ScanSolo::Actions::QualificationFieldAction
+     outcome = writer.apply_field!(key: canonical, value: value, status: status, source_message_id: turn.message_id)
+     state_changes << { key: canonical, outcome: outcome }
+     accepted_keys << canonical unless outcome == :ignored
++    @delivery_email = [value, status] if canonical == 'email_envio_proposta' && %i[applied unchanged].include?(outcome) && status != 'nao_informado'
+ 
+     case outcome
+     when :applied then mirror(key, canonical, value.strip) unless status == 'nao_informado'
+diff --git a/app/services/scan_solo/ai_turn/attempt_runner.rb b/app/services/scan_solo/ai_turn/attempt_runner.rb
+index bd08dcd..b1e33b2 100644
+--- a/app/services/scan_solo/ai_turn/attempt_runner.rb
++++ b/app/services/scan_solo/ai_turn/attempt_runner.rb
+@@ -29,11 +29,12 @@
+ # 4. the turn's commercial decision, read from its `correlation_id` audits,
+ #    picks the reply (escalação filtrada RF-01..RF-05, RF-08): approved -> the
+ #    escalation reply (link placeholder + published `quote_recipient_email`);
+-#    `etapa_nao_qualificada` -> the model reply when it carries the published
+-#    e-mail and asks the eligible field(s), else the fixed e-mail-first text
+-#    asking them (`quote_pending` when this attempt just concluded the
+-#    qualification); `orcamento_nao_enviado` -> `quote_pending` (over the
+-#    completion reply); `primeiro_pedido_email` -> `quote_sent`. Then the
++#    `etapa_nao_qualificada` -> `quote_pending` when this attempt just
++#    concluded the qualification; for a price, deadline or negotiation request
++#    whose model reply does not already carry the published e-mail and ask the
++#    eligible field(s), the fixed e-mail-first text, at most once per
++#    conversation; otherwise the model reply (correção de loops RF-04);
++#    `orcamento_nao_enviado` -> `quote_pending` (over the completion reply); `primeiro_pedido_email` -> `quote_sent`. Then the
+ #    commercial link (ScanSolo::Commercial::WhatsappLink, published number
+ #    only) replaces the first placeholder only when this attempt escalated;
+ #    every other placeholder is dropped (RF-06, RF-07);
+@@ -53,14 +54,18 @@
+ # reply with a fixed one built from the updated lead state, so the customer
+ # always gets an answer: the completion reply when the attempt concludes, a
+ # notice that new data goes with the request once concluded, the next
+-# eligible field(s) of a budget intent (every relevant pending key in
+-# `em_bloco`), else a generic question.
++# required field of a budget intent (every relevant pending key on the turn
++# that starts `em_bloco`), never a complementary one, else a generic question.
++# A fixed text is never sent twice in a row: the second time its variant goes
++# out (correção de loops RF-03, RF-07).
+ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+   Result = Struct.new(:status, :violation, keyword_init: true)
+ 
+   TURN_SCOPED_PARAMS = ScanSolo::AiTurn::PromptBuilder::TURN_SCOPED_PARAMS
+   QUALIFIED_STAGES = ScanSolo::Commercial::EscalationGate::QUALIFIED_STAGES
+   PLACEHOLDER = ScanSolo::Commercial::WhatsappLink::PLACEHOLDER
++  EMAIL_FIRST_REASONS = %w[assunto_orcamento negociacao duvida_proposta].freeze
++  HUMAN_REQUEST = ScanSolo::Commercial::EscalationService::HUMAN_REQUEST
+   LEAD_STATE_LABELS = ScanSolo::AiTurn::LeadStatePrompt::CATALOG_LABELS
+ 
+   # rubocop:disable Metrics/ParameterLists
+@@ -139,7 +144,7 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+     end
+     if opportunity
+       handle_commercial_request!(evidence)
+-      apply_commercial_outcome!(concluded)
++      apply_commercial_outcome!(concluded, evidence)
+     end
+     resolve_commercial_link!
+   end
+@@ -171,12 +176,14 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+   end
+ 
+   def commercial_request_reason(evidence, stage)
+-    reasons = model_escalation_reasons
+-    negotiation = reasons.include?('negociacao') ||
+-                  evidence.any? { |item| item in { action_id: 'lead_state_update', result: { negotiation_requested: true } } }
+-    return 'negociacao' if negotiation
++    return 'negociacao' if negotiation_requested?(evidence)
+ 
+-    'duvida_proposta' if reasons.include?('duvida_proposta') && stage == 'qualificado'
++    'duvida_proposta' if model_escalation_reasons.include?('duvida_proposta') && stage == 'qualificado'
++  end
++
++  def negotiation_requested?(evidence)
++    model_escalation_reasons.include?('negociacao') ||
++      evidence.any? { |item| item in { action_id: 'lead_state_update', result: { negotiation_requested: true } } }
+   end
+ 
+   # Read from the model's params: a refused action result carries no reason (CT-01).
+@@ -186,17 +193,18 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+     end
+   end
+ 
+-  def apply_commercial_outcome!(concluded)
++  def apply_commercial_outcome!(concluded, evidence)
+     decision = turn_commercial_decision
+     email = config.quote_recipient_email
+ 
+     case decision
+     when 'approved'
+-      replace_reply!(I18n.t('scan_solo.negotiation.escalation_reply', link: PLACEHOLDER, email: email))
++      key = QUALIFIED_STAGES.include?(opportunity.reload.stage) ? 'negotiation.escalation_reply' : 'commercial.human_request.approved'
++      replace_reply!(I18n.t("scan_solo.#{key}", link: PLACEHOLDER, email: email))
+     when 'etapa_nao_qualificada'
+-      concluded ? replace_reply!(I18n.t('scan_solo.commercial.email_first.quote_pending', email: email)) : reply_before_qualified!(email)
++      concluded ? reply_quote_pending!(email) : reply_before_qualified!(email, evidence)
+     when 'orcamento_nao_enviado'
+-      replace_reply!(I18n.t('scan_solo.commercial.email_first.quote_pending', email: email))
++      reply_quote_pending!(email)
+     when 'primeiro_pedido_email'
+       replace_reply!(I18n.t('scan_solo.commercial.email_first.quote_sent', email: email))
+     end
+@@ -216,10 +224,17 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+     opportunity.present? && turn_commercial_decision == 'approved'
+   end
+ 
++  def reply_quote_pending!(email)
++    replace_reply!(unrepeated_text('scan_solo.commercial.email_first.quote_pending', 'scan_solo.commercial.email_first.quote_pending_repeat',
++                                   email: email))
++  end
++
+   # RF-01/RF-02: the model reply stays when it already carries the published
+   # e-mail and, with an eligible field, asks something; otherwise the fixed
+   # e-mail-first text asks the next eligible field(s).
+-  def reply_before_qualified!(email)
++  def reply_before_qualified!(email, evidence)
++    return drop_promised_contact!(email) unless email_first_due?(email, evidence)
++
+     keys = email_first_keys(ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config))
+     return if !fallback && result.content.to_s.include?(email) && (keys.empty? || result.asked_fields.present?)
+ 
+@@ -234,6 +249,27 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+     end
+   end
+ 
++  # Correção de loops RF-04: only a price, deadline or negotiation request, and
++  # once per conversation. The turn that offers the data list keeps the
++  # model's offer, which ResponseSender records as made.
++  def email_first_due?(email, evidence)
++    return false if turn.context_snapshot['collection_offer_instructed'] && !fallback
++    return false unless negotiation_requested?(evidence) || model_escalation_reasons.intersect?(EMAIL_FIRST_REASONS)
++
++    text = I18n.t('scan_solo.commercial.email_first.before_qualified', email: email)
++    message.conversation.messages.outgoing.where('content LIKE ?', "#{Message.sanitize_sql_like(text)}%").none?
++  end
++
++  # The refused request gets no link, so a model reply announcing it would be
++  # left unfinished.
++  def drop_promised_contact!(email)
++    content = result.content.to_s
++    return if fallback || content.exclude?(PLACEHOLDER) || content.include?(email)
++    return replace_reply!(I18n.t('scan_solo.commercial.human_request.first')) if model_escalation_reasons.include?(HUMAN_REQUEST)
++
++    reply_fallback!
++  end
++
+   def replace_reply!(content)
+     @result = result.dup.tap do |reply|
+       reply.content = content
+@@ -260,13 +296,13 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+   def reply_fallback!
+     lead_state = ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config) if opportunity
+     keys = fallback_keys(lead_state)
+-    content = if lead_state&.qualification&.fetch(:status) == 'concluida'
+-                I18n.t('scan_solo.qualification.fallback_reply.concluded')
+-              elsif keys.any?
+-                I18n.t('scan_solo.qualification.fallback_reply.ask', fields: field_labels(keys))
+-              else
+-                I18n.t('scan_solo.qualification.fallback_reply.generic')
+-              end
++    key = if lead_state&.qualification&.fetch(:status) == 'concluida'
++            'concluded'
++          else
++            keys.any? ? 'ask' : 'generic'
++          end
++    content = unrepeated_text("scan_solo.qualification.fallback_reply.#{key}", "scan_solo.qualification.fallback_reply.#{key}_repeat",
++                              fields: field_labels(keys))
+ 
+     @result = result.dup.tap do |reply|
+       reply.content = content
+@@ -282,9 +318,20 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
+ 
+   def email_first_keys(lead_state)
+     return [] unless lead_state&.qualification&.fetch(:status) == 'em_andamento'
+-    return lead_state.relevant_pending_keys if lead_state.collection[:mode] == 'em_bloco'
++    return lead_state.relevant_pending_keys if lead_state.collection[:mode_source_message_id] == message.id && bulk?(lead_state)
++
++    required = lead_state.eligible_keys & lead_state.status[:missing_fields]
++    bulk?(lead_state) ? required : required.first(1)
++  end
++
++  def bulk?(lead_state)
++    lead_state.collection[:mode] == 'em_bloco'
++  end
+ 
+-    lead_state.eligible_keys.first(1)
++  # Correção de loops RF-07: the variant when the last message was this same text.
++  def unrepeated_text(key, repeat_key, **)
++    text = I18n.t(key, **)
++    text == message.conversation.messages.outgoing.where(private: false).order(:id).last&.content ? I18n.t(repeat_key, **) : text
+   end
+ 
+   def field_labels(keys)
+diff --git a/app/services/scan_solo/ai_turn/output_validator.rb b/app/services/scan_solo/ai_turn/output_validator.rb
+index 0cdbb77..f5d6367 100644
+--- a/app/services/scan_solo/ai_turn/output_validator.rb
++++ b/app/services/scan_solo/ai_turn/output_validator.rb
+@@ -45,7 +45,9 @@
+ # `bulk_incomplete` (a relevant pending key not asked). Both regenerate too;
+ # `confirmed_field_question` and `field_not_missing` apply in every mode.
+ class ScanSolo::AiTurn::OutputValidator
+-  PRICE_PATTERN = /r\$\s?\d|\b\d+([.,]\d{2})?\s?reais\b/i
++  # A discount is a price claim too: before `qualificado` the model's own words
++  # may answer a negotiation (correção de loops RF-04).
++  PRICE_PATTERN = /r\$\s?\d|\b\d+([.,]\d{2})?\s?reais\b|\d\s?%\s(de\s)?desconto|desconto\sde\s\d/i
+   PROPOSAL_SENT_PATTERN = /proposta (foi )?enviada|enviei a proposta/i
+   DELIVERY_STATUS_PATTERN = /pedido entregue|entrega confirmada|status da entrega/i
+ 
+diff --git a/app/services/scan_solo/ai_turn/prompt_builder.rb b/app/services/scan_solo/ai_turn/prompt_builder.rb
+index 30696f6..4e3ce82 100644
+--- a/app/services/scan_solo/ai_turn/prompt_builder.rb
++++ b/app/services/scan_solo/ai_turn/prompt_builder.rb
+@@ -58,11 +58,17 @@ class ScanSolo::AiTurn::PromptBuilder # rubocop:disable Metrics/ClassLength
+   # config has the commercial WhatsApp number (RF-19). `%<email>s` is the
+   # published `quote_recipient_email`.
+   ESCALATION_RULES = [
++    'Ordem de cada resposta: 1) responda a pergunta atual do cliente; 2) atenda o pedido de falar com uma pessoa; 3) trate a dúvida ' \
++    'sem resposta na base de conhecimento; 4) pergunte o próximo campo obrigatório que falta; 5) sem campo obrigatório faltando, ' \
++    'encerre a coleta.',
+     'Em qualquer etapa, sinalize com escalate_to_commercial, com o reason adequado, todo pedido de preço, prazo, cotação, ' \
+     'locação ou negociação, toda dúvida sem resposta na base de conhecimento e todo pedido para falar com uma pessoa, ' \
+     'um humano ou um atendente. Isso só sinaliza o pedido: quem decide o encaminhamento ao Artur, do comercial, é a aplicação.',
+     'Antes de qualificado (novo_lead, em_contato ou em_qualificacao): explique que valores e prazos vêm na proposta que o ' \
+     'comercial envia por e-mail, informe o e-mail %<email>s e siga com a próxima pergunta pendente, sem repetir o que já foi respondido.',
++    'Se a conversa já explicou que valores e prazos vêm na proposta, não repita essa explicação: responda o que o cliente perguntou agora.',
++    'Antes de qualificado, no primeiro pedido para falar com uma pessoa, diga com transparência que é o especialista virtual e ofereça ' \
++    'adiantar o pedido por aqui; se o cliente insistir, a aplicação entrega o contato do Artur.',
+     'Em qualificado, proposta_enviada ou negociacao: oriente primeiro por e-mail; o cliente pode responder ao e-mail da proposta ' \
+     'ou escrever para %<email>s.',
+     "O contato comercial é o Artur. Para passar o contato, escreva apenas #{ScanSolo::Commercial::WhatsappLink::PLACEHOLDER} " \
+@@ -71,7 +77,8 @@ class ScanSolo::AiTurn::PromptBuilder # rubocop:disable Metrics/ClassLength
+     'continue respondendo o que a base de conhecimento cobre.',
+     'Você é o especialista virtual da ScanSOLO: pedir para falar com um especialista, técnico ou alguém especializado não é pedir ' \
+     'um humano; apresente-se como especialista virtual, entenda a necessidade e siga o atendimento. Se o cliente perguntar se fala ' \
+-    'com uma pessoa, um humano ou uma IA, responda com transparência que é o especialista virtual da ScanSOLO.'
++    'com uma pessoa, um humano ou uma IA, responda com transparência que é o especialista virtual da ScanSOLO. ' \
++    'Essa pergunta não é um pedido comercial nem de atendimento humano: não use escalate_to_commercial para ela.'
+   ].freeze
+ 
+   # RF-11a: the violations that trigger one regenerated attempt.
+diff --git a/app/services/scan_solo/commercial/escalation_gate.rb b/app/services/scan_solo/commercial/escalation_gate.rb
+index dc2001e..c35815b 100644
+--- a/app/services/scan_solo/commercial/escalation_gate.rb
++++ b/app/services/scan_solo/commercial/escalation_gate.rb
+@@ -6,19 +6,24 @@
+ # previously_escalated never changes the decision: every commercial request
+ # after the link is an explicit request (RF-08). It is an input so the RF-11
+ # matrix is explicit.
++#
++# Correção de loops RF-05: before `qualificado`, a request for a person is
++# refused once and approved when the lead insists (`human_request_repeated`).
+ module ScanSolo::Commercial::EscalationGate
++  PRE_QUALIFIED_STAGES = %w[novo_lead em_contato em_qualificacao].freeze
+   QUALIFIED_STAGES = %w[qualificado proposta_enviada negociacao].freeze
+ 
+-  # rubocop:disable Lint/UnusedMethodArgument
+-  def self.decide(stage:, quote_sent:, email_redirect_count:, commercial_request:, previously_escalated:)
++  # rubocop:disable Lint/UnusedMethodArgument, Metrics/ParameterLists
++  def self.decide(stage:, quote_sent:, email_redirect_count:, commercial_request:, previously_escalated:, human_request_repeated: false)
+     return :none unless commercial_request
++    return :approved if human_request_repeated && PRE_QUALIFIED_STAGES.include?(stage.to_s)
+     return :etapa_nao_qualificada unless QUALIFIED_STAGES.include?(stage.to_s)
+     return :orcamento_nao_enviado unless quote_sent
+     return :primeiro_pedido_email if email_redirect_count.zero?
+ 
+     :approved
+   end
+-  # rubocop:enable Lint/UnusedMethodArgument
++  # rubocop:enable Lint/UnusedMethodArgument, Metrics/ParameterLists
+ 
+   def self.quote_sent?(opportunity)
+     opportunity.quote_request&.sent_at.present?
+diff --git a/app/services/scan_solo/commercial/escalation_service.rb b/app/services/scan_solo/commercial/escalation_service.rb
+index 83b0ab5..3319041 100644
+--- a/app/services/scan_solo/commercial/escalation_service.rb
++++ b/app/services/scan_solo/commercial/escalation_service.rb
+@@ -19,6 +19,7 @@
+ class ScanSolo::Commercial::EscalationService
+   EVENT = 'commercial.escalated'.freeze
+   REFUSED_EVENT = 'commercial.escalation_refused'.freeze
++  HUMAN_REQUEST = 'pedido_humano'.freeze
+ 
+   def self.call(opportunity:, reason:, turn:)
+     new(opportunity: opportunity, reason: reason, turn: turn).call
+@@ -53,10 +54,21 @@ class ScanSolo::Commercial::EscalationService
+     ScanSolo::Commercial::EscalationGate.decide(
+       stage: opportunity.stage, quote_sent: ScanSolo::Commercial::EscalationGate.quote_sent?(opportunity),
+       email_redirect_count: opportunity.email_redirect_count, commercial_request: true,
+-      previously_escalated: opportunity.escalated_to_commercial_at.present?
++      previously_escalated: opportunity.escalated_to_commercial_at.present?, human_request_repeated: human_request_repeated?
+     )
+   end
+ 
++  # Correção de loops RF-05/RF-06: the lead already asked for a person in an
++  # earlier turn. "É uma IA?" is not such a request, now or then.
++  def human_request_repeated?
++    return false if reason != HUMAN_REQUEST || ScanSolo::Commercial::Rules.identity_question?(turn.message.content)
++
++    refusals = ScanSolo::AuditEvent.where(subject: opportunity, event_type: REFUSED_EVENT)
++                                   .where('payload @> ?', { reason: HUMAN_REQUEST, refusal: 'etapa_nao_qualificada' }.to_json)
++    Message.where(id: refusals.map { |event| event.payload['message_id'] })
++           .any? { |message| !ScanSolo::Commercial::Rules.identity_question?(message.content) }
++  end
++
+   def escalate!
+     first = !opportunity.escalated_to_commercial?
+     opportunity.update!(escalated_to_commercial_at: Time.current, escalation_reason: reason)
+diff --git a/app/services/scan_solo/commercial/rules.rb b/app/services/scan_solo/commercial/rules.rb
+index 2ef44f1..2513e04 100644
+--- a/app/services/scan_solo/commercial/rules.rb
++++ b/app/services/scan_solo/commercial/rules.rb
+@@ -2,12 +2,20 @@
+ # contact rules. E164_PHONE_REGEXP is the single server rule for phone numbers
+ # (lead creation and the published commercial WhatsApp number).
+ # INTERNAL_NAME_PATTERN matches the internal contact name that must never reach
+-# the lead; `internal_name?` ignores case and accents.
++# the lead; `internal_name?` ignores case and accents. `identity_question?`
++# (correção de loops RF-06) tells "é uma IA?" from a request for a person.
+ module ScanSolo::Commercial::Rules
+   E164_PHONE_REGEXP = /\A\+[1-9]\d{1,14}\z/
+   INTERNAL_NAME_PATTERN = /luciano/i
++  IDENTITY_PATTERN = /\b(uma|com|por|pela) ia\b|\bia\s*\?|\b(inteligencia artificial|robo|bot|chatbot)\b|\b(voce|vc)\b.*\b(pessoa|humano|humana)\b/
++  PERSON_REQUEST_PATTERN = /\b(quero|queria|prefiro|preciso|gostaria|posso|pode|poderia|consigo|chama|chamar|passa|atendente|falar com)\b/
+ 
+   def self.internal_name?(text)
+     I18n.transliterate(text.to_s).match?(INTERNAL_NAME_PATTERN)
+   end
++
++  def self.identity_question?(text)
++    normalized = I18n.transliterate(text.to_s).downcase
++    normalized.match?(IDENTITY_PATTERN) && !normalized.match?(PERSON_REQUEST_PATTERN)
++  end
+ end
+diff --git a/app/services/scan_solo/lead_state/completion_service.rb b/app/services/scan_solo/lead_state/completion_service.rb
+index 6069ef1..3260004 100644
+--- a/app/services/scan_solo/lead_state/completion_service.rb
++++ b/app/services/scan_solo/lead_state/completion_service.rb
+@@ -1,8 +1,9 @@
+ # Lead state RF-21, RF-23, RF-04: concludes the qualification the first time
+-# every required field is `confirmado`, as a deterministic consequence of
+-# the state after all actions of a turn attempt (not a model action). The
+-# ScanSolo::Qualification::FieldResolver decides satisfaction; an empty
+-# required list never concludes, and `inferido` never counts.
++# no required field is `faltante`, as a deterministic consequence of the
++# state after all actions of a turn attempt (not a model action). An
++# `inferido` value counts (correção de loops RF-01): it is never asked again,
++# so requiring its confirmation would leave the lead stuck. An empty required
++# list never concludes.
+ #
+ # On completion, in the caller's transaction:
+ # 1. the qualification becomes `concluida` (it never reopens, whatever the
+@@ -40,7 +41,7 @@ class ScanSolo::LeadState::CompletionService
+   def call
+     # The turn's actions write through their own records.
+     opportunity.reload
+-    return false if lead_state.concluida? || !all_required_confirmed?
++    return false if lead_state.concluida? || !all_required_answered?
+ 
+     writer = ScanSolo::LeadState::Writer.new(lead_state: lead_state)
+     writer.complete!(at: Time.current)
+@@ -59,10 +60,10 @@ class ScanSolo::LeadState::CompletionService
+     opportunity.lead_state
+   end
+ 
+-  def all_required_confirmed?
++  def all_required_answered?
+     config = ScanSolo::AiAgentConfig.published_for(opportunity.account)
+     resolver = ScanSolo::Qualification::FieldResolver.call(opportunity: opportunity, config: config)
+-    resolver.fields.present? && resolver.missing_labels.empty?
++    resolver.fields.present? && resolver.unanswered_labels.empty?
+   end
+ 
+   def advance_stage!
+diff --git a/app/services/scan_solo/lead_state/writer.rb b/app/services/scan_solo/lead_state/writer.rb
+index 9fd26bd..43395ee 100644
+--- a/app/services/scan_solo/lead_state/writer.rb
++++ b/app/services/scan_solo/lead_state/writer.rb
+@@ -22,6 +22,11 @@ class ScanSolo::LeadState::Writer
+     @lead_state = lead_state
+   end
+ 
++  # Whether the field holds a value (`nao_informado` holds only the lead's words).
++  def answered?(key)
++    %w[confirmado inferido].include?(lead_state.fields.dig(key, 'status'))
++  end
++
+   # `status` is `confirmado`, `inferido` or `nao_informado` (the lead's own
+   # words), as enforced by the calling action schema; extractions are always
+   # `inferido`. A refused write changes nothing and records no event.
+diff --git a/app/services/scan_solo/messaging/delivery_reconciler.rb b/app/services/scan_solo/messaging/delivery_reconciler.rb
+index 918a708..30bb569 100644
+--- a/app/services/scan_solo/messaging/delivery_reconciler.rb
++++ b/app/services/scan_solo/messaging/delivery_reconciler.rb
+@@ -33,8 +33,13 @@
+ # its e-mail thread gets, right away, 1 private note + 1
+ # `quote_request.delivery_failed` through ScanSolo::Quote::DeliveryFailureService,
+ # idempotent per message.
++#
++# Correção de loops RF-08: an AI reply the provider refused gets 1 private
++# note + 1 `ai_reply.delivery_failed` audit in the lead's conversation, so the
++# team knows the customer read nothing. Idempotent per message, no resend.
+ class ScanSolo::Messaging::DeliveryReconciler
+   MANUAL_LEAD_FAILED_EVENT = 'pipeline.manual_lead_template_failed'.freeze
++  AI_REPLY_FAILED_EVENT = 'ai_reply.delivery_failed'.freeze
+   SOURCE_ID_CHANNELS = [Channel::Whatsapp, Channel::Email].freeze
+   QUOTE_ORIGINS = %w[quote_request_email quote_request_update].freeze
+ 
+@@ -55,6 +60,7 @@ class ScanSolo::Messaging::DeliveryReconciler
+ 
+     record_manual_lead_failure if origin == 'manual_lead'
+     record_quote_failure if QUOTE_ORIGINS.include?(origin)
++    record_ai_reply_failure if origin == 'ai'
+   end
+ 
+   private
+@@ -144,6 +150,21 @@ class ScanSolo::Messaging::DeliveryReconciler
+     ScanSolo::Quote::DeliveryFailureService.call(opportunity: quote_request.opportunity, reason: external_error, message: message)
+   end
+ 
++  def record_ai_reply_failure
++    opportunity = ScanSolo::PipelineOpportunity.find_by!(conversation_id: message.conversation_id)
++    opportunity.with_lock do
++      next if ScanSolo::AuditEvent.where(subject: opportunity, event_type: AI_REPLY_FAILED_EVENT)
++                                  .exists?(['payload @> ?', { message_id: message.id }.to_json])
++
++      note = I18n.t('scan_solo.delivery.ai_reply_failed', reason: external_error.truncate(200))
++      Messages::MessageBuilder.new(nil, message.conversation, { content: note, private: true }).perform
++      ScanSolo::AuditLogger.record!(
++        subject: opportunity, event_type: AI_REPLY_FAILED_EVENT, correlation_id: SecureRandom.uuid,
++        payload: { message_id: message.id, external_error: external_error }
++      )
++    end
++  end
++
+   def origin
+     message.additional_attributes.to_h['scansolo_origin']
+   end
+diff --git a/app/services/scan_solo/qualification/field_resolver.rb b/app/services/scan_solo/qualification/field_resolver.rb
+index cc3084e..08ca301 100644
+--- a/app/services/scan_solo/qualification/field_resolver.rb
++++ b/app/services/scan_solo/qualification/field_resolver.rb
+@@ -194,13 +194,18 @@ class ScanSolo::Qualification::FieldResolver
+     fields.map(&:canonical_key)
+   end
+ 
++  # Correção de loops RF-01: the required fields with no answer at all (labels
++  # outside the catalog included). An `inferido` value is an answer: it
++  # concludes the qualification and goes in the e-mail as "(a confirmar)".
++  def unanswered_labels
++    fields.select { |field| field.status == 'faltante' }.map(&:label)
++  end
++
+   # RF-08 proposal gate: a `concluida` qualification blocks only on required
+-  # fields still `faltante` (labels outside the catalog included); while
+-  # `em_andamento` every required field not satisfied blocks (D-02).
++  # fields still `faltante`; while `em_andamento` every required field not
++  # satisfied blocks (D-02).
+   def proposal_gate_missing_labels
+-    return missing_labels unless lead_state.concluida?
+-
+-    fields.select { |field| field.status == 'faltante' }.map(&:label)
++    lead_state.concluida? ? unanswered_labels : missing_labels
+   end
+ 
+   # RF-15: all 10 canonical keys are evaluated whether or not the config
+diff --git a/app/services/scan_solo/quote/email_thread.rb b/app/services/scan_solo/quote/email_thread.rb
+index fb6d598..948e35c 100644
+--- a/app/services/scan_solo/quote/email_thread.rb
++++ b/app/services/scan_solo/quote/email_thread.rb
+@@ -9,7 +9,15 @@
+ # the mailer), ActiveStorage blobs created as attachments of the same message
+ # (so `SendReplyJob` already sees them) and the message
+ # `additional_attributes` (CT-05, CT-06).
++#
++# Correção de loops RF-09: the single recipient lock. An e-mail goes only to
++# the published `quote_recipient_email`, without CC. The one exception is the
++# proposal e-mail of a version approved by a person, to the lead's contact
++# e-mail with the published recipient in CC. Anything else is audited and
++# raises before any message exists.
+ class ScanSolo::Quote::EmailThread
++  REFUSED_EVENT = 'quote_email.recipient_refused'.freeze
++
+   def self.open!(inbox:, recipient:, subject:, marker:)
+     contact_inbox = ContactInboxWithContactBuilder.new(
+       inbox: inbox, source_id: recipient,
+@@ -27,6 +35,8 @@ class ScanSolo::Quote::EmailThread
+     # rubocop:enable Metrics/ParameterLists
+     raise CustomExceptions::ScanSolo::DeliveryInsideTransaction if ActiveRecord::Base.connection.current_transaction.joinable?
+ 
++    ensure_recipient_allowed!(conversation, recipient, cc, additional_attributes)
++
+     content_attributes = { to_emails: [recipient], email: { html_content: { reply: email.html } } }
+     content_attributes[:cc_emails] = cc if cc.present?
+     message = conversation.messages.new(
+@@ -37,4 +47,24 @@ class ScanSolo::Quote::EmailThread
+     message.save!
+     message
+   end
++
++  def self.ensure_recipient_allowed!(conversation, recipient, cc, additional_attributes)
++    published = ScanSolo::AiAgentConfig.published_for(conversation.account)&.quote_recipient_email
++    return if published.present? && recipient == published && cc.empty?
++    return if published.present? && cc == [published] && approved_proposal_to?(recipient, additional_attributes)
++
++    ScanSolo::AuditLogger.record!(
++      subject: conversation, event_type: REFUSED_EVENT, correlation_id: SecureRandom.uuid,
++      payload: { origin: additional_attributes['scansolo_origin'] }
++    )
++    raise CustomExceptions::ScanSolo::RecipientNotAllowed
++  end
++
++  def self.approved_proposal_to?(recipient, additional_attributes)
++    return false unless additional_attributes['scansolo_origin'] == ScanSolo::Proposal::DeliveryService::ORIGIN
++
++    version = ScanSolo::ProposalVersion.find(additional_attributes['scansolo_proposal_version_id'])
++    version.approved_at.present? && version.proposal.opportunity.contact.email == recipient
++  end
++  private_class_method :ensure_recipient_allowed!, :approved_proposal_to?
+ end
+diff --git a/app/services/scan_solo/quote/reply_processor.rb b/app/services/scan_solo/quote/reply_processor.rb
+index 79e5da4..64b23b7 100644
+--- a/app/services/scan_solo/quote/reply_processor.rb
++++ b/app/services/scan_solo/quote/reply_processor.rb
+@@ -14,7 +14,7 @@
+ #   valid CT-04 block marks the request `replied` with its commercial data and
+ #   then, after commit, requests the generation (RF-24); an invalid one marks
+ #   it `correction_requested` and, after commit, posts the correction in the
+-#   request thread (RF-18). The read is deterministic, never an LLM (RF-21).
++#   request thread, to the published recipient (RF-18). The read is deterministic, never an LLM (RF-21).
+ # - The accepted message itself, read again (job retry after a failed
+ #   generation), is not a late reply: it requests the generation again while
+ #   the request has no version other than rejected ones (RF-07), and is a
+@@ -51,7 +51,7 @@ class ScanSolo::Quote::ReplyProcessor
+     case outcome
+     when :late_reply then record_pending!(message: message, kind: :late_reply, quote_request: quote_request)
+     when :accepted, :retry then request_generation!(quote_request)
+-    when :rejected then post_correction!(quote_request, message, result)
++    when :rejected then post_correction!(quote_request, result)
+     end
+   end
+ 
+@@ -99,9 +99,9 @@ class ScanSolo::Quote::ReplyProcessor
+       raise
+     end
+ 
+-    def post_correction!(quote_request, message, result)
++    def post_correction!(quote_request, result)
+       ScanSolo::Quote::EmailThread.post!(
+-        conversation: quote_request.email_conversation, recipient: message.sender.email,
++        conversation: quote_request.email_conversation, recipient: ScanSolo::Quote::Mailbox.resolve!(quote_request.account).recipient,
+         email: ScanSolo::Quote::EmailComposer.correction(problems: result.problems)
+       )
+     end
+diff --git a/app/services/scan_solo/reports/period_summary.rb b/app/services/scan_solo/reports/period_summary.rb
+index c160a06..e8b9286 100644
+--- a/app/services/scan_solo/reports/period_summary.rb
++++ b/app/services/scan_solo/reports/period_summary.rb
+@@ -42,6 +42,7 @@ class ScanSolo::Reports::PeriodSummary
+         SELECT MIN(messages.created_at) AS created_at FROM messages
+         WHERE messages.conversation_id = opportunities.conversation_id
+           AND messages.message_type = 1 AND messages.private = false
++          AND messages.status IS DISTINCT FROM 3
+           AND messages.created_at > first_inbound.created_at
+       ) first_response
+       WHERE opportunities.account_id = :account_id
+@@ -50,6 +51,26 @@ class ScanSolo::Reports::PeriodSummary
+     ) samples
+   SQL
+ 
++  # Correção de loops RF-08: cohort leads whose every reply after their first
++  # incoming message failed (status 3), so they are not in `responded`.
++  UNDELIVERED_SQL = <<~SQL.squish.freeze
++    SELECT COUNT(*) FROM (
++      SELECT opportunities.id
++      FROM scan_solo_pipeline_opportunities opportunities
++      JOIN messages ON messages.conversation_id = opportunities.conversation_id
++        AND messages.message_type = 1 AND messages.private = false
++      WHERE opportunities.account_id = :account_id
++        AND opportunities.created_at >= :starts_at AND opportunities.created_at < :ends_at
++        AND messages.created_at > (
++          SELECT MIN(inbound.created_at) FROM messages inbound
++          WHERE inbound.conversation_id = opportunities.conversation_id
++            AND inbound.message_type = 0 AND inbound.private = false
++        )
++      GROUP BY opportunities.id
++      HAVING BOOL_AND(messages.status IS NOT DISTINCT FROM 3)
++    ) undelivered
++  SQL
++
+   # Distinct opportunities that entered `qualificado` in the period: stage
+   # events plus manual leads created directly in `qualificado` (no stage event).
+   QUALIFIED_SQL = <<~SQL.squish.freeze
+@@ -83,6 +104,7 @@ class ScanSolo::Reports::PeriodSummary
+     {
+       new_leads: new_leads,
+       **responses,
++      undelivered: { total: select_value(UNDELIVERED_SQL) },
+       ai_turns: { by_status: ai_turns_by_status, by_reason: ai_turns_by_reason },
+       inbound_without_turn: { total: inbound_without_turn },
+       cadence_attempts: { by_result: cadence_attempts_by_result, by_block_reason: cadence_attempts_by_block_reason },
+diff --git a/config/locales/en.yml b/config/locales/en.yml
+index 5acab5c..0103633 100644
+--- a/config/locales/en.yml
++++ b/config/locales/en.yml
+@@ -692,6 +692,8 @@ en:
+         sent: 'Confirmation email sent.'
+         already_confirmed: 'User is already confirmed.'
+   scan_solo:
++    delivery:
++      ai_reply_failed: 'A resposta da IA não foi entregue ao cliente: %{reason}. Ele não recebeu a última mensagem.'
+     quote:
+       email:
+         subject: 'Solicitação de orçamento #%{opportunity_id} — %{name}'
+@@ -849,10 +851,14 @@ en:
+           duvida_proposta: 'Dúvida sobre a proposta #%{opportunity_id} — %{name}'
+           assunto_orcamento: 'Assunto de orçamento encaminhado ao Artur #%{opportunity_id} — %{name}'
+           pedido_humano: 'Lead pediu atendimento humano #%{opportunity_id} — %{name}'
++      human_request:
++        first: 'Sou o especialista virtual da ScanSOLO e posso adiantar o seu pedido por aqui, para o comercial já receber tudo pronto. Se preferir falar com uma pessoa, é só me dizer.'
++        approved: 'Claro! Você pode falar direto com o Artur, do nosso comercial, pelo WhatsApp: %{link} ou pelo e-mail %{email}.'
+       email_first:
+         before_qualified: 'Os valores e prazos vêm na proposta que o nosso comercial envia por e-mail assim que eu concluir o seu atendimento. Se quiser, pode escrever para %{email}.'
+         before_qualified_ask: 'Os valores e prazos vêm na proposta que o nosso comercial envia por e-mail assim que eu concluir o seu atendimento. Se quiser, pode escrever para %{email}. Para seguir, me informe: %{fields}.'
+         quote_pending: 'Seu pedido de orçamento segue para o Artur, do nosso comercial. Valores e prazos chegam na proposta por e-mail; se quiser, pode escrever para %{email}.'
++        quote_pending_repeat: 'O Artur, do nosso comercial, recebe o seu pedido e responde na proposta por e-mail. Para falar com ele por escrito, use %{email}.'
+         quote_sent: 'Seu pedido de orçamento já está com o Artur, do nosso comercial. Valores e prazos chegam na proposta, por e-mail, no endereço que você informou. Se quiser falar antes disso, pode escrever para %{email}.'
+     negotiation:
+       standard_reply: 'Vou verificar isso com nosso comercial. Só um momento.'
+@@ -882,6 +888,9 @@ en:
+         concluded: 'Certo, obrigado! Qualquer informação nova segue para o nosso time técnico/comercial junto com o seu pedido.'
+         ask: 'Certo! Para seguir com o orçamento, me informe: %{fields}. Se não souber algum, pode responder "não sei".'
+         generic: 'Certo! Me conta como posso te ajudar.'
++        concluded_repeat: 'Recebido, obrigado!'
++        ask_repeat: 'Ainda falta este dado para o orçamento: %{fields}. Pode ser aproximado; se não tiver, responda "não sei".'
++        generic_repeat: 'Não consegui entender bem. Pode me explicar de outro jeito o que você precisa?'
+     amount_in_words:
+       units: ['', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove']
+       teens: ['dez', 'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove']
+diff --git a/lib/custom_exceptions/scan_solo.rb b/lib/custom_exceptions/scan_solo.rb
+index 56343bb..15de737 100644
+--- a/lib/custom_exceptions/scan_solo.rb
++++ b/lib/custom_exceptions/scan_solo.rb
+@@ -32,6 +32,10 @@ end
+ # RNF-01: an e-mail message would be created inside an open transaction.
+ class CustomExceptions::ScanSolo::DeliveryInsideTransaction < StandardError; end
+ 
++# Correção de loops RF-09: a quote inbox e-mail to anyone but the published
++# commercial recipient, outside an approved proposal.
++class CustomExceptions::ScanSolo::RecipientNotAllowed < StandardError; end
++
+ # RF-39: a negotiation notification adapter answered failure; reported to the
+ # tracker without undoing the negotiation.
+ class CustomExceptions::ScanSolo::NegotiationNotificationFailed < StandardError; end
+diff --git a/spec/integration/scan_solo/escalacao_comercial_wame_spec.rb b/spec/integration/scan_solo/escalacao_comercial_wame_spec.rb
+index 338d9bb..073509e 100644
+--- a/spec/integration/scan_solo/escalacao_comercial_wame_spec.rb
++++ b/spec/integration/scan_solo/escalacao_comercial_wame_spec.rb
+@@ -90,12 +90,13 @@ RSpec.describe 'ScanSolo escalação comercial wa.me' do # rubocop:disable RSpec
+ 
+   # Escalação filtrada RF-01: before qualificado every trigger is redirected by e-mail.
+   describe '(a) the 4 triggers in em_contato (escalação filtrada RF-01, RF-12)' do
+-    %w[duvida_proposta assunto_orcamento duvida_sem_resposta pedido_humano].each do |reason|
+-      it "redirects #{reason} by e-mail with no link, no mark and no commercial notice" do
++    # Correção de loops RF-04: only the price reasons get the e-mail text.
++    { 'duvida_proposta' => true, 'assunto_orcamento' => true, 'duvida_sem_resposta' => false, 'pedido_humano' => false }.each do |reason, price|
++      it "answers #{reason} with no link, no mark and no commercial notice" do
+         turn = run_turn(create_message('Quero falar com uma pessoa, por favor.'), escalation(reason))
+ 
+         expect(turn.invocation_status).to eq('succeeded')
+-        expect(ai_replies.sole.content).to include('vendas@example.com')
++        expect(ai_replies.sole.content.include?('vendas@example.com')).to be(price)
+         expect(ai_replies.sole.content).not_to include('wa.me/', '{{')
+         expect(opportunity.reload).to have_attributes(escalation_reason: nil, escalated_to_commercial_at: nil, email_redirect_count: 0)
+         expect(events('commercial.escalated')).to be_none
+diff --git a/spec/integration/scan_solo/escalacao_filtrada_spec.rb b/spec/integration/scan_solo/escalacao_filtrada_spec.rb
+index ee76ab7..075221d 100644
+--- a/spec/integration/scan_solo/escalacao_filtrada_spec.rb
++++ b/spec/integration/scan_solo/escalacao_filtrada_spec.rb
+@@ -156,14 +156,16 @@ RSpec.describe 'ScanSolo escalação filtrada' do # rubocop:disable RSpec/Descri
+     end
+ 
+     describe 'Azanis: each escalation reason and a negotiation (RF-01, RF-12, RF-16)' do
+-      it 'redirects every request by e-mail with 0 marks, 0 escalations and the counter unchanged' do
++      it 'sends the e-mail text once, with 0 marks, 0 escalations and the counter unchanged (correção de loops RF-04)' do
+         requests = ScanSolo::PipelineOpportunity::ESCALATION_REASONS.map { |reason| escalation(reason) } + [negotiation]
+ 
+-        requests.each do |response|
+-          _turn, reply = run_turn('Qual a previsão da cotação?', response)
++        replies = requests.map { |response| run_turn('Qual a previsão da cotação?', response).last }
+ 
+-          expect_redirected_without_link(reply)
+-        end
++        expect(replies.count { |reply| reply.include?(email) }).to eq(1)
++        expect(replies.each_cons(2)).to all(satisfy { |previous, current| previous != current })
++        expect(replies).to all(satisfy { |reply| ['wa.me/', 'api.whatsapp.com', '{{'].none? { |text| reply.include?(text) } })
++        expect(opportunity.reload).to have_attributes(escalated_to_commercial_at: nil, escalation_reason: nil, email_redirect_count: 0)
++        expect(events('commercial.escalated')).to be_none
+         expect(ScanSolo::Notifications::Publisher).not_to have_received(:call)
+         expect(opportunity.reload.stage).to eq('em_qualificacao')
+         expect(commercial_status).to eq('nao_encaminhado')
+diff --git a/spec/services/scan_solo/actions/qualification_field_action_spec.rb b/spec/services/scan_solo/actions/qualification_field_action_spec.rb
+index 2b546d4..ecd689e 100644
+--- a/spec/services/scan_solo/actions/qualification_field_action_spec.rb
++++ b/spec/services/scan_solo/actions/qualification_field_action_spec.rb
+@@ -82,6 +82,20 @@ RSpec.describe ScanSolo::Actions::QualificationFieldAction do
+       expect(result[:state_changes]).to eq([{ key: 'area', outcome: :applied }])
+     end
+ 
++    it 'takes the e-mail given for the proposal as the main one when there is none (correção de loops RF-02)' do
++      call(fields: { email_envio_proposta: 'obra@example.com' })
++
++      expect(lead_state.fields['email']).to include('value' => 'obra@example.com', 'status' => 'confirmado')
++      expect(contact.reload.email).to eq('obra@example.com')
++    end
++
++    it 'never overwrites the main e-mail with the proposal one (correção de loops RF-02)' do
++      call(fields: { email_envio_proposta: 'obra@example.com', email: 'ana@example.com' })
++
++      expect(lead_state.fields['email']).to include('value' => 'ana@example.com')
++      expect(contact.reload.email).to eq('ana@example.com')
++    end
++
+     it 'corrects the name in the lead state and keeps the native contact name' do
+       result = call(fields: { nome: 'Milena Souza' })
+ 
+diff --git a/spec/services/scan_solo/ai_turn/attempt_runner_spec.rb b/spec/services/scan_solo/ai_turn/attempt_runner_spec.rb
+index b43973b..7e93aa4 100644
+--- a/spec/services/scan_solo/ai_turn/attempt_runner_spec.rb
++++ b/spec/services/scan_solo/ai_turn/attempt_runner_spec.rb
+@@ -242,6 +242,27 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
+     end
+ 
+     context 'when the lead is em_qualificacao with missing fields (RF-02)' do
++      let(:reason) { 'assunto_orcamento' }
++
++      it 'keeps the model reply once the text was already sent in the conversation (correção de loops RF-04)' do
++        create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :outgoing,
++                         content: email_first(:before_qualified_ask, fields: 'Metragem'))
++        result.content = 'O valor depende da metragem. Qual é a metragem?'
++
++        run_attempt
++
++        expect(ai_replies.order(:id).last.content).to eq('O valor depende da metragem. Qual é a metragem?')
++      end
++
++      it 'keeps the list offer on the turn that makes it, so the recorded offer is true' do
++        turn.update!(context_snapshot: { 'collection_offer_instructed' => true })
++        result.content = 'Posso te mandar a lista do que preciso?'
++
++        run_attempt
++
++        expect(sent_reply).to eq('Posso te mandar a lista do que preciso?')
++      end
++
+       it 'replies with the e-mail-first text asking only missing fields' do
+         expect(run_attempt).to have_attributes(status: :sent, violation: nil)
+ 
+@@ -268,6 +289,51 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
+       end
+     end
+ 
++    context 'when the lead asks for a person before qualificado (correção de loops RF-05, RF-06)' do
++      def ask_again(text)
++        again = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, sender: contact,
++                                 content: text)
++        second = ScanSolo::AiTurn.create!(message: again, conversation: conversation, correlation_id: SecureRandom.uuid,
++                                          guardrail_outcome: turn.guardrail_outcome)
++        described_class.call(turn: second, message: again, config: config, result: result, opportunity: opportunity, pending_updates: [])
++        ai_replies.order(:id).last.content
++      end
++
++      it 'keeps the model reply on the 1st request, with no price text' do
++        result.content = 'Sou o especialista virtual da ScanSOLO. Posso adiantar por aqui?'
++
++        run_attempt
++
++        expect(sent_reply).to eq('Sou o especialista virtual da ScanSOLO. Posso adiantar por aqui?')
++        expect(escalation_events).to be_none
++      end
++
++      it 'replaces a reply that announces the refused contact' do
++        run_attempt
++
++        expect(sent_reply).to eq(I18n.t('scan_solo.commercial.human_request.first'))
++      end
++
++      it 'hands over the contact on the 2nd request, keeping the stage' do
++        message.update!(content: 'Falar com atendente')
++        run_attempt
++        reply = ask_again('Falar com atendente')
++
++        expect(reply.scan('https://wa.me/').size).to eq(1)
++        expect(reply).to start_with('Claro! Você pode falar direto com o Artur')
++        expect(opportunity.reload).to have_attributes(stage: 'em_qualificacao', escalation_reason: 'pedido_humano')
++      end
++
++      it 'never counts "é uma IA?" as a request, even when the model signals it twice' do
++        result.content = 'Sou o especialista virtual da ScanSOLO.'
++        message.update!(content: 'Estou conversando com inteligência artificial?')
++        run_attempt
++
++        expect(ask_again('Estou conversando com inteligência artificial?')).to eq('Sou o especialista virtual da ScanSOLO.')
++        expect(escalation_events).to be_none
++      end
++    end
++
+     context 'when the model writes the placeholder with no commercial request (RF-06, RF-07)' do
+       let(:actions) { [{ 'action_id' => 'private_note', 'params' => { 'content' => 'nota' } }] }
+       let(:content) { "Combinado! #{described_class::PLACEHOLDER}" }
+@@ -585,6 +651,37 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
+     end
+   end
+ 
++  describe 'fallback reply (correção de loops RF-03, RF-07)' do
++    let(:pending_updates) { [] }
++    let(:actions) { [] }
++
++    def run_fallback
++      described_class.call(turn: turn, message: message, config: config, result: result, opportunity: opportunity, pending_updates: [],
++                           fallback: true)
++    end
++
++    before { ScanSolo::LeadState::Writer.new(lead_state: opportunity.lead_state).set_intent!(intent: 'orcamento', source_message_id: message.id) }
++
++    it 'sends the variant when the same text was the last message' do
++      create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :outgoing,
++                       content: I18n.t('scan_solo.qualification.fallback_reply.ask', fields: 'Metragem'))
++
++      run_fallback
++
++      expect(ai_replies.order(:id).last.content).to eq(I18n.t('scan_solo.qualification.fallback_reply.ask_repeat', fields: 'Metragem'))
++    end
++
++    it 'never asks a complementary field' do
++      ScanSolo::AiAgentConfig.draft_for!(account).update!(required_qualification_fields: ['Campo fora do catálogo'])
++      ScanSolo::AiAgent::PublishService.new(account: account).call
++
++      run_fallback
++
++      expect(turn.reload.context_snapshot['asked_fields']).to eq([])
++      expect(ai_replies.sole.content).to eq(I18n.t('scan_solo.qualification.fallback_reply.generic'))
++    end
++  end
++
+   it 'lets an action exception propagate' do
+     actions.replace([{ 'action_id' => 'stage_transition', 'params' => { 'target_stage' => 'qualificado' } }])
+ 
+diff --git a/spec/services/scan_solo/commercial/escalation_gate_spec.rb b/spec/services/scan_solo/commercial/escalation_gate_spec.rb
+index bc4f403..c0b5fee 100644
+--- a/spec/services/scan_solo/commercial/escalation_gate_spec.rb
++++ b/spec/services/scan_solo/commercial/escalation_gate_spec.rb
+@@ -84,6 +84,15 @@ RSpec.describe ScanSolo::Commercial::EscalationGate do
+       expect(decision).to eq(:approved)
+     end
+ 
++    it 'approves a repeated request for a person only before qualificado (correção de loops RF-05)' do
++      decisions = stages.index_with do |stage|
++        described_class.decide(stage: stage, quote_sent: false, email_redirect_count: 0, commercial_request: true, previously_escalated: false,
++                               human_request_repeated: true)
++      end
++
++      expect(decisions.select { |_stage, decision| decision == :approved }.keys).to eq(%w[novo_lead em_contato em_qualificacao])
++    end
++
+     it 'accepts the stage as a symbol' do
+       decision = described_class.decide(stage: :qualificado, quote_sent: true, email_redirect_count: 1,
+                                         commercial_request: true, previously_escalated: false)
+diff --git a/spec/services/scan_solo/commercial/rules_spec.rb b/spec/services/scan_solo/commercial/rules_spec.rb
+index a6eb144..1eb7bbc 100644
+--- a/spec/services/scan_solo/commercial/rules_spec.rb
++++ b/spec/services/scan_solo/commercial/rules_spec.rb
+@@ -25,6 +25,21 @@ RSpec.describe ScanSolo::Commercial::Rules do
+     end
+   end
+ 
++  describe '.identity_question? (correção de loops RF-06)' do
++    it 'matches a question about who is answering' do
++      ['Estou conversando com inteligência artificial?', 'Você é uma IA?', 'vc é robô?', 'Você é uma pessoa de verdade?'].each do |text|
++        expect(described_class.identity_question?(text)).to be(true), "expected #{text} to match"
++      end
++    end
++
++    it 'does not match a request for a person or any other message' do
++      ['Falar com atendente', 'Quero falar com uma pessoa, não com robô', 'Posso falar com um humano?', 'Você pode chamar uma pessoa?',
++       'A obra ia começar amanhã', 'Preciso de um orçamento', nil].each do |text|
++        expect(described_class.identity_question?(text)).to be(false), "expected #{text.inspect} not to match"
++      end
++    end
++  end
++
+   describe 'E164_PHONE_REGEXP' do
+     it 'accepts an E.164 number' do
+       phone = '+5511999999999'
+diff --git a/spec/services/scan_solo/lead_state/completion_service_spec.rb b/spec/services/scan_solo/lead_state/completion_service_spec.rb
+index d70c6e1..33b17fa 100644
+--- a/spec/services/scan_solo/lead_state/completion_service_spec.rb
++++ b/spec/services/scan_solo/lead_state/completion_service_spec.rb
+@@ -151,25 +151,27 @@ RSpec.describe ScanSolo::LeadState::CompletionService do
+     end
+   end
+ 
+-  it 'does not conclude while a required field is only inferido (RF-04)' do
++  it 'concludes with a required field only inferido (correção de loops RF-01)' do
+     writer.apply_field!(key: 'area', value: '800 m²', status: 'inferido', source_message_id: message.id)
+ 
++    expect(described_class.call(opportunity: opportunity, turn: turn)).to be(true)
++    expect(lead_state).to be_concluida
++    expect(opportunity.reload.stage).to eq('qualificado')
++  end
++
++  it 'does not conclude while a required field is faltante' do
+     expect { described_class.call(opportunity: opportunity, turn: turn) }.not_to change(ScanSolo::AuditEvent, :count)
+     expect(lead_state).to be_em_andamento
+-    expect(opportunity.reload.stage).to eq('em_qualificacao')
+   end
+ 
+   context 'with a required CNPJ inferred from a PDF' do
+     let(:required_fields) { ['Cidade / UF', 'CNPJ'] }
+ 
+-    it 'does not conclude until the customer confirms it' do
++    it 'concludes with the extracted value, without asking the customer to confirm it (correção de loops RF-01)' do
+       writer.apply_field!(key: 'cnpj', value: '12.345.678/0001-90', status: 'inferido', source_message_id: message.id, source_attachment_id: 1)
+       described_class.call(opportunity: opportunity, turn: turn)
+-      expect(lead_state).to be_em_andamento
+ 
+-      writer.apply_field!(key: 'cnpj', value: '12.345.678/0001-90', status: 'confirmado', source_message_id: message.id)
+-      described_class.call(opportunity: opportunity, turn: turn)
+-      expect(lead_state.reload).to be_concluida
++      expect(lead_state).to be_concluida
+     end
+   end
+ 
+diff --git a/spec/services/scan_solo/messaging/delivery_reconciler_spec.rb b/spec/services/scan_solo/messaging/delivery_reconciler_spec.rb
+index 0cfa883..ea8316b 100644
+--- a/spec/services/scan_solo/messaging/delivery_reconciler_spec.rb
++++ b/spec/services/scan_solo/messaging/delivery_reconciler_spec.rb
+@@ -20,6 +20,17 @@ RSpec.describe ScanSolo::Messaging::DeliveryReconciler do
+                      additional_attributes: { 'scansolo_origin' => origin })
+   end
+ 
++  it 'leaves 1 private note and 1 audit for an AI reply the provider refused (correção de loops RF-08)' do
++    opportunity
++    message = template_message(origin: 'ai')
++    message.update!(status: :failed, external_error: '131047: Re-engagement message')
++
++    2.times { described_class.call(message: message) }
++
++    expect(conversation.messages.where(private: true).sole.content).to include('131047')
++    expect(ScanSolo::AuditEvent.where(subject: opportunity, event_type: 'ai_reply.delivery_failed').count).to eq(1)
++  end
++
+   describe 'cadence attempts (RF-27)' do
+     let(:definition) { ScanSolo::CadenceDefinition.create!(stage: 'novo_lead', version: 1, offsets: [2, 24]) }
+     let(:enrollment) { ScanSolo::Cadence::EnrollmentService.call(opportunity: opportunity, cadence_definition: definition) }
+diff --git a/spec/services/scan_solo/quote/email_thread_spec.rb b/spec/services/scan_solo/quote/email_thread_spec.rb
+index c69ec61..fcb3173 100644
+--- a/spec/services/scan_solo/quote/email_thread_spec.rb
++++ b/spec/services/scan_solo/quote/email_thread_spec.rb
+@@ -25,6 +25,8 @@ RSpec.describe ScanSolo::Quote::EmailThread do
+   end
+ 
+   before do
++    ScanSolo::AiAgentConfig.draft_for!(account).update!(name: 'Agente', enabled: true, quote_recipient_email: recipient)
++    ScanSolo::AiAgent::PublishService.new(account: account).call
+     allow_any_instance_of(ConversationReplyMailer).to receive(:set_delivery_method) # rubocop:disable RSpec/AnyInstance
+     ActionMailer::Base.deliveries.clear
+   end
+@@ -73,21 +75,55 @@ RSpec.describe ScanSolo::Quote::EmailThread do
+     expect(conversation.messages.count).to eq(0)
+   end
+ 
++  describe 'recipient lock (correção de loops RF-09)' do
++    let(:refusals) { ScanSolo::AuditEvent.where(event_type: 'quote_email.recipient_refused') }
++
++    [
++      ['another address', { recipient: 'lead@example.com' }],
++      ['a CC on a commercial e-mail', { cc: ['lead@example.com'] }],
++      ['the lead with an origin that is not the proposal', { recipient: 'lead@example.com', cc: ['comercial@scansolo.com.br'] }]
++    ].each do |description, overrides|
++      it "refuses and audits #{description}, creating no message" do
++        expect { described_class.post!(conversation: conversation, recipient: recipient, email: email, **overrides) }
++          .to raise_error(CustomExceptions::ScanSolo::RecipientNotAllowed)
++
++        expect(conversation.messages.count).to eq(0)
++        expect(refusals.count).to eq(1)
++        expect(refusals.sole.payload.to_json).not_to include('lead@example.com')
++      end
++    end
++  end
++
+   describe 'CC, attachments and origin attributes (CT-05, CT-06)' do
++    let(:lead) { create(:contact, account: account, email: 'lead@example.com') }
++    let(:opportunity) do
++      ScanSolo::PipelineOpportunity.create!(account: account, contact: lead, conversation: create(:conversation, account: account, contact: lead))
++    end
++    let(:approved_at) { Time.current }
++    let(:version) { ScanSolo::Proposal.create!(opportunity: opportunity).versions.create!(approved_at: approved_at) }
+     let(:pdf) do
+       ActiveStorage::Blob.create_and_upload!(io: StringIO.new('%PDF-1.4 proposta'), filename: 'SS-2026-000012.pdf', content_type: 'application/pdf')
+     end
+ 
+     def post_with_extras
+-      described_class.post!(conversation: conversation, recipient: recipient, email: email, cc: ['luciano@scansolo.com.br'],
+-                            attachments: [pdf], additional_attributes: { 'scansolo_origin' => 'proposal_email' })
++      described_class.post!(conversation: conversation, recipient: lead.email, email: email, cc: [recipient], attachments: [pdf],
++                            additional_attributes: { 'scansolo_origin' => 'proposal_email', 'scansolo_proposal_version_id' => version.id })
++    end
++
++    context 'when no person approved the version (correção de loops RF-09)' do
++      let(:approved_at) { nil }
++
++      it 'refuses the e-mail to the lead' do
++        expect { post_with_extras }.to raise_error(CustomExceptions::ScanSolo::RecipientNotAllowed)
++        expect(conversation.messages.count).to eq(0)
++      end
+     end
+ 
+     it 'creates 1 message with the attachment, cc_emails and additional_attributes' do
+       message = post_with_extras
+ 
+       expect(message.attachments.sole.file.blob.checksum).to eq(pdf.checksum)
+-      expect(message.content_attributes).to include('cc_emails' => ['luciano@scansolo.com.br'], 'to_emails' => [recipient])
++      expect(message.content_attributes).to include('cc_emails' => [recipient], 'to_emails' => [lead.email])
+       expect(message.additional_attributes).to include('scansolo_origin' => 'proposal_email')
+       expect(conversation.messages.count).to eq(1)
+     end
+@@ -96,7 +132,7 @@ RSpec.describe ScanSolo::Quote::EmailThread do
+       perform_enqueued_jobs(only: SendReplyJob) { post_with_extras }
+ 
+       mail = ActionMailer::Base.deliveries.sole
+-      expect(mail.cc).to eq(['luciano@scansolo.com.br'])
++      expect(mail.cc).to eq([recipient])
+       expect(mail.attachments.sole).to have_attributes(mime_type: 'application/pdf', filename: 'SS-2026-000012.pdf')
+     end
+ 
+diff --git a/spec/services/scan_solo/reports/period_summary_spec.rb b/spec/services/scan_solo/reports/period_summary_spec.rb
+index 7fcb077..e165c4a 100644
+--- a/spec/services/scan_solo/reports/period_summary_spec.rb
++++ b/spec/services/scan_solo/reports/period_summary_spec.rb
+@@ -48,6 +48,7 @@ RSpec.describe ScanSolo::Reports::PeriodSummary do
+     expect(summary).to eq(
+       new_leads: { total: 0, by_source: { website: 0, manual: 0, nao_informada: 0 } },
+       responded: { total: 0 },
++      undelivered: { total: 0 },
+       first_response_minutes: { median: nil, p90: nil },
+       ai_turns: { by_status: { pending: 0, suppressed: 0, succeeded: 0, failed: 0 }, by_reason: [] },
+       inbound_without_turn: { total: 0 },
+@@ -121,6 +122,18 @@ RSpec.describe ScanSolo::Reports::PeriodSummary do
+       expect(summary[:responded]).to eq(total: 2)
+     end
+ 
++    it 'moves a lead whose only reply failed from responded to undelivered (correção de loops RF-08)' do
++      failed = opportunity_at(inside)
++      message_at(failed, :incoming, first_inbound)
++      message_at(failed, :outgoing, first_inbound + 1.minute, status: :failed)
++      recovered = opportunity_at(inside)
++      message_at(recovered, :incoming, first_inbound)
++      message_at(recovered, :outgoing, first_inbound + 1.minute, status: :failed)
++      message_at(recovered, :outgoing, first_inbound + 20.minutes)
++
++      expect(summary).to include(responded: { total: 3 }, undelivered: { total: 1 })
++    end
++
+     it 'returns the median and p90 in minutes of the responded sample' do
+       expect(summary[:first_response_minutes]).to eq(median: 20.0, p90: 28.0)
+     end

@@ -80,6 +80,17 @@ RSpec.describe ScanSolo::LeadState::Writer do
     end
   end
 
+  describe '#answered? (correção de loops RF-02)' do
+    it 'is true only for a confirmado or inferido field' do
+      writer.apply_field!(key: 'email', value: 'lead@example.com', status: 'confirmado', source_message_id: first_message.id)
+      writer.apply_field!(key: 'area', value: '800 m²', status: 'inferido', source_message_id: first_message.id)
+      writer.apply_field!(key: 'profundidade', value: 'não sei', status: 'nao_informado', source_message_id: first_message.id)
+
+      expect(%w[email area profundidade bairro].index_with { |key| writer.answered?(key) })
+        .to eq('email' => true, 'area' => true, 'profundidade' => false, 'bairro' => false)
+    end
+  end
+
   describe 'RF-27 precedence with nao_informado' do
     def apply(status, value, message = second_message)
       writer.apply_field!(key: 'profundidade', value: value, status: status, source_message_id: message.id)

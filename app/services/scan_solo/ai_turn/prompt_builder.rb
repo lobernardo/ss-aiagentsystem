@@ -8,7 +8,9 @@
 # RF-17: the fixed continuity rules come first and are code constants, not
 # config -- no agent config edit can remove or reword them. They include the
 # `nao_informado` rule (proposta-template-local RF-26) and the 2-field limit
-# names the bulk collection exception (RF-38 d). The transfer criteria open
+# names the bulk collection exception (RF-38 d). The 5-step decision order of
+# the turn (correção de loops RF-10) is one of them, so it is sent whether or
+# not the commercial number is published. The transfer criteria open
 # the same way with code constants: COMMERCIAL_GUARD_RULES (never negotiate,
 # never invent) always, and ESCALATION_RULES only when the published config
 # has the commercial WhatsApp number: the email-first ladder of escalação
@@ -42,6 +44,9 @@ class ScanSolo::AiTurn::PromptBuilder # rubocop:disable Metrics/ClassLength
     'Se a mensagem do cliente contiver uma pergunta direta, responda-a antes de qualquer pergunta de qualificação.',
     'Não peça nova confirmação para ação já pedida ou autorizada.',
     'Liste em asked_fields as chaves dos campos que a resposta pergunta.',
+    'Siga esta ordem em cada resposta: 1) responda à pergunta atual do cliente; 2) atenda o pedido de falar com uma pessoa; ' \
+    '3) trate a dúvida sem resposta na base de conhecimento; 4) pergunte 1 campo obrigatório que ainda falta (todos os pendentes ' \
+    'só na resposta que inicia a coleta em bloco); 5) sem campo obrigatório faltando, conclua e encerre a coleta.',
     'Se o cliente pedir negociação comercial, marque negotiation_requested em lead_state_update e não negocie.',
     'Se o cliente disser que não sabe, não tem, ainda não definiu ou não se aplica, registre o campo com status nao_informado ' \
     'e não pergunte de novo.'
@@ -63,6 +68,9 @@ class ScanSolo::AiTurn::PromptBuilder # rubocop:disable Metrics/ClassLength
     'um humano ou um atendente. Isso só sinaliza o pedido: quem decide o encaminhamento ao Artur, do comercial, é a aplicação.',
     'Antes de qualificado (novo_lead, em_contato ou em_qualificacao): explique que valores e prazos vêm na proposta que o ' \
     'comercial envia por e-mail, informe o e-mail %<email>s e siga com a próxima pergunta pendente, sem repetir o que já foi respondido.',
+    'Se a conversa já explicou que valores e prazos vêm na proposta, não repita essa explicação: responda o que o cliente perguntou agora.',
+    'Antes de qualificado, no primeiro pedido para falar com uma pessoa, diga com transparência que é o especialista virtual e ofereça ' \
+    'adiantar o pedido por aqui; se o cliente insistir, a aplicação entrega o contato do Artur.',
     'Em qualificado, proposta_enviada ou negociacao: oriente primeiro por e-mail; o cliente pode responder ao e-mail da proposta ' \
     'ou escrever para %<email>s.',
     "O contato comercial é o Artur. Para passar o contato, escreva apenas #{ScanSolo::Commercial::WhatsappLink::PLACEHOLDER} " \
@@ -71,7 +79,9 @@ class ScanSolo::AiTurn::PromptBuilder # rubocop:disable Metrics/ClassLength
     'continue respondendo o que a base de conhecimento cobre.',
     'Você é o especialista virtual da ScanSOLO: pedir para falar com um especialista, técnico ou alguém especializado não é pedir ' \
     'um humano; apresente-se como especialista virtual, entenda a necessidade e siga o atendimento. Se o cliente perguntar se fala ' \
-    'com uma pessoa, um humano ou uma IA, responda com transparência que é o especialista virtual da ScanSOLO.'
+    'com uma pessoa, um humano ou uma IA, responda com transparência que é o especialista virtual da ScanSOLO.',
+    'Perguntar se fala com uma IA, um robô ou uma pessoa não é pedido comercial nem de atendimento humano: não use ' \
+    'escalate_to_commercial para essa pergunta.'
   ].freeze
 
   # RF-11a: the violations that trigger one regenerated attempt.

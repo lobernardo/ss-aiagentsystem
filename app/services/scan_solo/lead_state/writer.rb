@@ -12,6 +12,7 @@ class ScanSolo::LeadState::Writer
     'confirmado' => %w[inferido nao_informado],
     'nao_informado' => %w[inferido]
   }.freeze
+  ANSWERED_STATUSES = %w[confirmado inferido].freeze
   KEPT_OUTCOMES = { 'confirmado' => :kept_confirmed, 'nao_informado' => :kept_not_informed }.freeze
 
   def self.applicable?(current_status:, new_status:)
@@ -20,6 +21,12 @@ class ScanSolo::LeadState::Writer
 
   def initialize(lead_state:)
     @lead_state = lead_state
+  end
+
+  # Correção de loops RF-02: the field already carries a value of the lead
+  # (`nao_informado` holds only their words, never a value).
+  def answered?(key)
+    ANSWERED_STATUSES.include?(lead_state.fields.dig(key, 'status'))
   end
 
   # `status` is `confirmado`, `inferido` or `nao_informado` (the lead's own

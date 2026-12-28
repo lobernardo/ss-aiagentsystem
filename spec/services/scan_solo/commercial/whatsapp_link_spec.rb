@@ -55,6 +55,38 @@ RSpec.describe ScanSolo::Commercial::WhatsappLink do
     end
   end
 
+  describe 'clickable link in the human request texts (correção de loops RF-05)' do
+    let(:link) { described_class.build(config: config, opportunity: opportunity) }
+    let(:approved) { I18n.t('scan_solo.commercial.human_request.approved', link: link, email: 'vendas@example.com') }
+    let(:approved_repeat) { I18n.t('scan_solo.commercial.human_request.approved_repeat', link: link, email: 'vendas@example.com') }
+
+    {
+      'without a final dot' => [{ 'nome' => 'Ana Souza', 'empresa' => 'Solar Engenharia' }, 'Solar%20Engenharia'],
+      'ending in the dot of the company' => [{ 'nome' => 'Ana Souza', 'empresa' => 'Construtora Exemplo Ltda.' }, 'Ltda.'],
+      'ending in the dot of the greeting' => [{}, 'comercial.']
+    }.each do |kind, (values, link_end)|
+      context "with a link #{kind}" do
+        before do
+          contact.update!(name: '')
+          opportunity.lead_state.update!(fields: values.transform_values { |value| { 'value' => value, 'status' => 'confirmado' } })
+        end
+
+        it 'keeps the link whole and followed by a space in approved' do
+          expect(link).to end_with(link_end)
+          expect(approved[%r{https://wa\.me/\S*}]).to eq(link)
+          expect(approved).to include("#{link} ou")
+          expect(approved.scan('https://wa.me/').size).to eq(1)
+        end
+
+        it 'ends approved_repeat exactly in the link' do
+          expect(approved_repeat[%r{https://wa\.me/\S*}]).to eq(link)
+          expect(approved_repeat).to end_with(link)
+          expect(approved_repeat.scan('https://wa.me/').size).to eq(1)
+        end
+      end
+    end
+  end
+
   it 'returns nil without the published number' do
     config.update!(commercial_whatsapp_number: nil)
 

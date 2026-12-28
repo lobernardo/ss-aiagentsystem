@@ -32,6 +32,10 @@ end
 # RNF-01: an e-mail message would be created inside an open transaction.
 class CustomExceptions::ScanSolo::DeliveryInsideTransaction < StandardError; end
 
+# Correção de loops RF-09 / CT-03: a quote inbox e-mail was addressed outside
+# the allowed recipients; nothing was created or sent.
+class CustomExceptions::ScanSolo::RecipientNotAllowed < StandardError; end
+
 # RF-39: a negotiation notification adapter answered failure; reported to the
 # tracker without undoing the negotiation.
 class CustomExceptions::ScanSolo::NegotiationNotificationFailed < StandardError; end

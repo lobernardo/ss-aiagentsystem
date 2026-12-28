@@ -21,6 +21,9 @@
 #   never mirrored (proposta-template-local RF-32).
 # - A published required label outside the catalog is only mirrored; any
 #   other key is never persisted and is reported verbatim (RF-11).
+# - A `confirmado` `email_envio_proposta` also fills an `email` with no value,
+#   after every pair of the call, so an `email` given with it prevails
+#   (correção de loops RF-02).
 # All accepted pairs of a call land in a single contact save.
 #
 # RF-15: a call carrying a required field on an em_contato opportunity
@@ -87,16 +90,27 @@ class ScanSolo::Actions::QualificationFieldAction
   private
 
   attr_reader :params, :actor, :turn, :opportunity, :contact, :config, :writer, :updated_fields, :not_applied_fields,
-              :unrecognized_fields, :state_changes, :accepted_keys, :native_fields, :custom_values
+              :unrecognized_fields, :state_changes, :accepted_keys, :native_fields, :custom_values, :delivery_email
 
   def write_fields!
     (params[:fields] || {}).each do |key, entry|
       value, status = entry.is_a?(Hash) ? entry.values_at(:value, :status) : [entry, 'confirmado']
       assign_field(key.to_s, value, status)
     end
+    fill_main_email!
     drop_invalid_native_fields
     contact.custom_attributes = contact.custom_attributes.merge(custom_values) if custom_values.present?
     contact.save! if contact.changed?
+  end
+
+  def keep_delivery_email(value, status, outcome)
+    @delivery_email = value if status == 'confirmado' && %i[applied unchanged].include?(outcome)
+  end
+
+  def fill_main_email!
+    return if delivery_email.nil? || writer.answered?('email')
+
+    write_state_field('email', 'email', delivery_email, 'confirmado')
   end
 
   def required_keys
@@ -119,6 +133,7 @@ class ScanSolo::Actions::QualificationFieldAction
     outcome = writer.apply_field!(key: canonical, value: value, status: status, source_message_id: turn.message_id)
     state_changes << { key: canonical, outcome: outcome }
     accepted_keys << canonical unless outcome == :ignored
+    keep_delivery_email(value, status, outcome) if canonical == 'email_envio_proposta'
 
     case outcome
     when :applied then mirror(key, canonical, value.strip) unless status == 'nao_informado'

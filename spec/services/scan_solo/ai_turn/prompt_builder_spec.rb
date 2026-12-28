@@ -211,7 +211,7 @@ RSpec.describe ScanSolo::AiTurn::PromptBuilder do
                            'nao_informado e não pergunte de novo.'
 
       expect(described_class::CONTINUITY_RULES.last).to eq(nao_informado_rule)
-      expect(described_class::CONTINUITY_RULES.size).to eq(8)
+      expect(described_class::CONTINUITY_RULES.size).to eq(9)
       expect(described_class::CONTINUITY_RULES[1]).to eq(
         'Responda primeiro à pergunta/intenção atual do cliente; só depois pergunte no máximo 2 campos ' \
         '(exceto no modo de coleta em bloco indicado no Estado do lead), apenas entre os campos elegíveis (faltantes).'
@@ -249,7 +249,10 @@ RSpec.describe ScanSolo::AiTurn::PromptBuilder do
           'Cumprimente apenas na primeira resposta da conversa; não repita saudação depois.',
           'Se a mensagem do cliente contiver uma pergunta direta, responda-a antes de qualquer pergunta de qualificação.',
           'Não peça nova confirmação para ação já pedida ou autorizada.',
-          'Liste em asked_fields as chaves dos campos que a resposta pergunta.'
+          'Liste em asked_fields as chaves dos campos que a resposta pergunta.',
+          'Siga esta ordem em cada resposta: 1) responda à pergunta atual do cliente; 2) atenda o pedido de falar com uma pessoa; ' \
+          '3) trate a dúvida sem resposta na base de conhecimento; 4) pergunte 1 campo obrigatório que ainda falta (todos os pendentes ' \
+          'só na resposta que inicia a coleta em bloco); 5) sem campo obrigatório faltando, conclua e encerre a coleta.'
         ]
       )
       expect(system.index(negotiation_rule)).to be < system.index('## Regras do agente')
@@ -313,6 +316,34 @@ RSpec.describe ScanSolo::AiTurn::PromptBuilder do
 
       expect(system).to include(*ladder, never_negotiate, never_invent)
       expect(system).not_to include('+5511999999999', '5511999999999', 'wa.me', '%<email>s')
+    end
+
+    it 'carries the 5-step decision order with and without a published number (correção de loops RF-10)' do
+      steps = [/1\) responda à pergunta atual/, /2\) atenda o pedido de falar com uma pessoa/, /3\) trate a dúvida sem resposta/,
+               /4\) pergunte 1 campo obrigatório que ainda falta \(todos .* só na resposta que inicia a coleta em bloco\)/,
+               /5\) sem campo obrigatório faltando, conclua/]
+
+      ['+5511999999999', nil].each do |number|
+        system = system_for.call(empty_free_text, number: number, actions: %w[lead_state_update])
+        positions = steps.map { |step| system.index(step) }
+
+        expect(positions).to all(be_present)
+        expect(positions).to eq(positions.sort)
+        expect(system.scan(described_class::CONTINUITY_RULES[6]).size).to eq(1)
+      end
+    end
+
+    it 'adds the value, first person request and AI question rules only with a published number (RF-04, RF-05, RF-06)' do
+      new_rules = [
+        'Se a conversa já explicou que valores e prazos vêm na proposta, não repita essa explicação',
+        'no primeiro pedido para falar com uma pessoa, diga com transparência que é o especialista virtual e ofereça adiantar o pedido',
+        'não use escalate_to_commercial para essa pergunta'
+      ]
+      with_number = system_for.call(empty_free_text, number: '+5511999999999')
+      without_number = system_for.call(empty_free_text, number: nil, actions: %w[lead_state_update])
+
+      expect(with_number).to include(*new_rules)
+      new_rules.each { |rule| expect(without_number).not_to include(rule) }
     end
 
     it 'drops the old stage-free triggers 2), 3) and 4)' do

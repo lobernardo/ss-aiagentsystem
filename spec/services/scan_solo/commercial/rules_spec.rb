@@ -25,6 +25,28 @@ RSpec.describe ScanSolo::Commercial::Rules do
     end
   end
 
+  describe '.identity_question? (correção de loops RF-06)' do
+    it 'matches a question about who is answering' do
+      ['Estou conversando com inteligência artificial?', 'Você é uma IA?', 'vc é robô?', 'Você é uma pessoa de verdade?',
+       'Estou falando com uma pessoa?'].each do |text|
+        expect(described_class.identity_question?(text)).to be(true), "expected #{text} to match"
+      end
+    end
+
+    it 'does not match a request for a person' do
+      ['Falar com atendente', 'Quero falar com uma pessoa, não com robô', 'Posso falar com um humano?',
+       'Você pode chamar uma pessoa?'].each do |text|
+        expect(described_class.identity_question?(text)).to be(false), "expected #{text} not to match"
+      end
+    end
+
+    it 'does not match "ia" as a verb, another message or nil' do
+      ['A obra ia começar amanhã', 'Preciso de um orçamento', nil].each do |text|
+        expect(described_class.identity_question?(text)).to be(false), "expected #{text.inspect} not to match"
+      end
+    end
+  end
+
   describe 'E164_PHONE_REGEXP' do
     it 'accepts an E.164 number' do
       phone = '+5511999999999'

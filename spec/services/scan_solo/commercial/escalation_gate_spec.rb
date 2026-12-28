@@ -17,6 +17,11 @@ RSpec.describe ScanSolo::Commercial::EscalationGate do
       end
     end
 
+    let(:pre_qualified_requests) do
+      pre_qualified_stages = %w[novo_lead em_contato em_qualificacao]
+      combinations.select { |input| input[:commercial_request] && pre_qualified_stages.include?(input[:stage]) }
+    end
+
     def expected_decision(input)
       return :none unless input[:commercial_request]
       return :etapa_nao_qualificada unless %w[qualificado proposta_enviada negociacao].include?(input[:stage])
@@ -82,6 +87,18 @@ RSpec.describe ScanSolo::Commercial::EscalationGate do
                                         commercial_request: true, previously_escalated: true)
 
       expect(decision).to eq(:approved)
+    end
+
+    it 'approves a repeated request for a person in the 3 pre-qualified stages (correção de loops RF-05)' do
+      expect(described_class::PRE_QUALIFIED_STAGES).to eq(%w[novo_lead em_contato em_qualificacao])
+      expect(pre_qualified_requests.size).to eq(24)
+      expect(pre_qualified_requests.map { |input| described_class.decide(**input, human_request_repeated: true) }).to all(eq(:approved))
+    end
+
+    it 'keeps every other decision of the matrix with human_request_repeated' do
+      (combinations - pre_qualified_requests).each do |input|
+        expect(described_class.decide(**input, human_request_repeated: true)).to eq(expected_decision(input)), "unexpected decision for #{input}"
+      end
     end
 
     it 'accepts the stage as a symbol' do

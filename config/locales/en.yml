@@ -853,7 +853,15 @@ en:
         before_qualified: 'Os valores e prazos vêm na proposta que o nosso comercial envia por e-mail assim que eu concluir o seu atendimento. Se quiser, pode escrever para %{email}.'
         before_qualified_ask: 'Os valores e prazos vêm na proposta que o nosso comercial envia por e-mail assim que eu concluir o seu atendimento. Se quiser, pode escrever para %{email}. Para seguir, me informe: %{fields}.'
         quote_pending: 'Seu pedido de orçamento segue para o Artur, do nosso comercial. Valores e prazos chegam na proposta por e-mail; se quiser, pode escrever para %{email}.'
+        quote_pending_repeat: 'Seu pedido vai para o Artur, do nosso comercial, e a resposta chega por e-mail. Se quiser, escreva para %{email}.'
         quote_sent: 'Seu pedido de orçamento já está com o Artur, do nosso comercial. Valores e prazos chegam na proposta, por e-mail, no endereço que você informou. Se quiser falar antes disso, pode escrever para %{email}.'
+      human_request:
+        first: 'Sou o especialista virtual da ScanSOLO e posso adiantar o seu pedido por aqui, para o comercial já receber tudo pronto. Se preferir falar com uma pessoa, é só me dizer.'
+        # No text puts punctuation right after the link: it may end in "." and the linkifiers would read it as the end of the URL.
+        approved: 'Claro! Você pode falar direto com o Artur, do nosso comercial, pelo WhatsApp: %{link} ou pelo e-mail %{email}.'
+        approved_repeat: 'Se ele demorar a responder, escreva para %{email}. Aqui está de novo o WhatsApp do Artur, do nosso comercial: %{link}'
+    delivery:
+      ai_reply_failed: 'A resposta da IA não foi entregue ao cliente: %{reason}. Ele não recebeu a última mensagem.'
     negotiation:
       standard_reply: 'Vou verificar isso com nosso comercial. Só um momento.'
       escalation_reply: 'Para tratar valores, prazos ou condições, fale direto com o Artur, do nosso comercial, pelo WhatsApp: %{link} ou pelo e-mail %{email}.'
@@ -880,8 +888,11 @@ en:
       completed_reply: 'Perfeito, recebi as informações. Vou encaminhar agora para o nosso time técnico/comercial preparar o orçamento.'
       fallback_reply:
         concluded: 'Certo, obrigado! Qualquer informação nova segue para o nosso time técnico/comercial junto com o seu pedido.'
+        concluded_repeat: 'Recebido, obrigado!'
         ask: 'Certo! Para seguir com o orçamento, me informe: %{fields}. Se não souber algum, pode responder "não sei".'
+        ask_repeat: 'Para o orçamento, ainda falta: %{fields}. Pode ser aproximado; se não tiver, responda "não sei".'
         generic: 'Certo! Me conta como posso te ajudar.'
+        generic_repeat: 'Não consegui entender bem. Pode me explicar de outro jeito o que você precisa?'
     amount_in_words:
       units: ['', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove']
       teens: ['dez', 'onze', 'doze', 'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove']

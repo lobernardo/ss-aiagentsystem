@@ -151,10 +151,19 @@ RSpec.describe ScanSolo::LeadState::CompletionService do
     end
   end
 
-  it 'does not conclude while a required field is only inferido (RF-04)' do
+  it 'concludes with a required field only inferido (correção de loops RF-01)' do
     writer.apply_field!(key: 'area', value: '800 m²', status: 'inferido', source_message_id: message.id)
 
-    expect { described_class.call(opportunity: opportunity, turn: turn) }.not_to change(ScanSolo::AuditEvent, :count)
+    expect(described_class.call(opportunity: opportunity, turn: turn)).to be(true)
+    expect(lead_state).to be_concluida
+    expect(lead_state.fields['area']).to include('value' => '800 m²', 'status' => 'inferido')
+    expect(opportunity.reload.stage).to eq('qualificado')
+    expect(completion_audits.count).to eq(1)
+    expect(ScanSolo::QuoteRequestJob).to have_been_enqueued.with(opportunity.id).once
+  end
+
+  it 'does not conclude while a required field is faltante' do
+    expect { expect(described_class.call(opportunity: opportunity, turn: turn)).to be(false) }.not_to change(ScanSolo::AuditEvent, :count)
     expect(lead_state).to be_em_andamento
     expect(opportunity.reload.stage).to eq('em_qualificacao')
   end
@@ -162,14 +171,11 @@ RSpec.describe ScanSolo::LeadState::CompletionService do
   context 'with a required CNPJ inferred from a PDF' do
     let(:required_fields) { ['Cidade / UF', 'CNPJ'] }
 
-    it 'does not conclude until the customer confirms it' do
+    it 'concludes without waiting for the customer to confirm it' do
       writer.apply_field!(key: 'cnpj', value: '12.345.678/0001-90', status: 'inferido', source_message_id: message.id, source_attachment_id: 1)
-      described_class.call(opportunity: opportunity, turn: turn)
-      expect(lead_state).to be_em_andamento
 
-      writer.apply_field!(key: 'cnpj', value: '12.345.678/0001-90', status: 'confirmado', source_message_id: message.id)
-      described_class.call(opportunity: opportunity, turn: turn)
-      expect(lead_state.reload).to be_concluida
+      expect(described_class.call(opportunity: opportunity, turn: turn)).to be(true)
+      expect(lead_state).to be_concluida
     end
   end
 
@@ -177,8 +183,7 @@ RSpec.describe ScanSolo::LeadState::CompletionService do
     let(:required_fields) { [] }
 
     it 'never concludes' do
-      described_class.call(opportunity: opportunity, turn: turn)
-
+      expect(described_class.call(opportunity: opportunity, turn: turn)).to be(false)
       expect(lead_state).to be_em_andamento
     end
   end

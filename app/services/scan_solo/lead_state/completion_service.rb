@@ -1,8 +1,10 @@
 # Lead state RF-21, RF-23, RF-04: concludes the qualification the first time
-# every required field is `confirmado`, as a deterministic consequence of
-# the state after all actions of a turn attempt (not a model action). The
-# ScanSolo::Qualification::FieldResolver decides satisfaction; an empty
-# required list never concludes, and `inferido` never counts.
+# no required field is `faltante`, as a deterministic consequence of the
+# state after all actions of a turn attempt (not a model action). The
+# ScanSolo::Qualification::FieldResolver decides which fields are unanswered;
+# an empty required list never concludes. An `inferido` field counts as
+# answered (correção de loops RF-01): it is never asked again, so waiting for
+# its confirmation would hold the lead forever.
 #
 # On completion, in the caller's transaction:
 # 1. the qualification becomes `concluida` (it never reopens, whatever the
@@ -40,7 +42,7 @@ class ScanSolo::LeadState::CompletionService
   def call
     # The turn's actions write through their own records.
     opportunity.reload
-    return false if lead_state.concluida? || !all_required_confirmed?
+    return false if lead_state.concluida? || !all_required_answered?
 
     writer = ScanSolo::LeadState::Writer.new(lead_state: lead_state)
     writer.complete!(at: Time.current)
@@ -59,10 +61,10 @@ class ScanSolo::LeadState::CompletionService
     opportunity.lead_state
   end
 
-  def all_required_confirmed?
+  def all_required_answered?
     config = ScanSolo::AiAgentConfig.published_for(opportunity.account)
     resolver = ScanSolo::Qualification::FieldResolver.call(opportunity: opportunity, config: config)
-    resolver.fields.present? && resolver.missing_labels.empty?
+    resolver.fields.present? && resolver.unanswered_labels.empty?
   end
 
   def advance_stage!

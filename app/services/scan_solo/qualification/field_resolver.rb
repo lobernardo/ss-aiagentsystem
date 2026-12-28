@@ -183,6 +183,13 @@ class ScanSolo::Qualification::FieldResolver
     fields.reject(&:satisfied?).map(&:label)
   end
 
+  # Correção de loops RF-01: required fields with no answer yet (`faltante`,
+  # labels outside the catalog included). An `inferido` field is answered here
+  # although it is not satisfied for the other consumers.
+  def unanswered_labels
+    fields.select { |field| field.status == 'faltante' }.map(&:label)
+  end
+
   # RF-33 (a): a `nao_informado` field shows the neutral text, never the lead's words.
   def collected
     fields.select(&:satisfied?).to_h do |field|
@@ -198,9 +205,7 @@ class ScanSolo::Qualification::FieldResolver
   # fields still `faltante` (labels outside the catalog included); while
   # `em_andamento` every required field not satisfied blocks (D-02).
   def proposal_gate_missing_labels
-    return missing_labels unless lead_state.concluida?
-
-    fields.select { |field| field.status == 'faltante' }.map(&:label)
+    lead_state.concluida? ? unanswered_labels : missing_labels
   end
 
   # RF-15: all 10 canonical keys are evaluated whether or not the config

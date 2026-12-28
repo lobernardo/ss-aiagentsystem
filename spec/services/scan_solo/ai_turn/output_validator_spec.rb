@@ -17,6 +17,18 @@ RSpec.describe ScanSolo::AiTurn::OutputValidator do
       expect(result[:blocked]).to be false
     end
 
+    ['Consigo fazer 10% de desconto à vista.', 'Fica com 10 % desconto.', 'Posso dar um desconto de 10 por cento.'].each do |content|
+      it "blocks a discount as a price claim: #{content}" do
+        expect(described_class.call(content: content)).to eq(blocked: true, violation: :price)
+      end
+    end
+
+    ['O laudo cobre 100% das áreas.', 'O estudo tem prazo de 10 dias.'].each do |content|
+      it "does not block a number that is not a discount: #{content}" do
+        expect(described_class.call(content: content)).to eq(blocked: false, violation: nil)
+      end
+    end
+
     it 'blocks an unvalidated proposal-sent confirmation claim' do
       result = described_class.call(content: 'A proposta foi enviada para o seu WhatsApp.')
 

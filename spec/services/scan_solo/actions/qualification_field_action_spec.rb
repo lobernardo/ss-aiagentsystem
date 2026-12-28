@@ -117,6 +117,45 @@ RSpec.describe ScanSolo::Actions::QualificationFieldAction do
     end
   end
 
+  describe 'correção de loops RF-02: email_envio_proposta fills an email with no value' do
+    let(:required_fields) { ['E-mail'] }
+    let(:contact) { create(:contact, account: account, email: nil) }
+
+    it 'writes the confirmado delivery e-mail as the main e-mail and mirrors it on the contact' do
+      result = invoke({ email_envio_proposta: 'envio@example.com' }).side_effect_result
+
+      expect(lead_state.fields.slice('email', 'email_envio_proposta').values)
+        .to all(include('value' => 'envio@example.com', 'status' => 'confirmado', 'source_message_id' => message.id))
+      expect(contact.reload.email).to eq('envio@example.com')
+      expect(result[:state_changes]).to eq([{ key: 'email_envio_proposta', outcome: :applied }, { key: 'email', outcome: :applied }])
+    end
+
+    it 'keeps the email given in the same call, whatever the order' do
+      invoke({ email_envio_proposta: 'envio@example.com', email: 'principal@example.com' })
+
+      expect(lead_state.fields['email']).to include('value' => 'principal@example.com', 'status' => 'confirmado')
+      expect(lead_state.fields['email_envio_proposta']).to include('value' => 'envio@example.com')
+      expect(lead_state.events.where(key: 'email').count).to eq(1)
+      expect(contact.reload.email).to eq('principal@example.com')
+    end
+
+    it 'never overwrites an email already filled' do
+      invoke({ email: 'principal@example.com' })
+      invoke({ email_envio_proposta: 'envio@example.com' })
+
+      expect(lead_state.fields['email']).to include('value' => 'principal@example.com', 'status' => 'confirmado')
+      expect(contact.reload.email).to eq('principal@example.com')
+    end
+
+    it 'leaves the email faltante when the delivery e-mail is only inferido' do
+      invoke({ email_envio_proposta: { value: 'envio@example.com', status: 'inferido' } })
+
+      expect(lead_state.fields['email_envio_proposta']).to include('value' => 'envio@example.com', 'status' => 'inferido')
+      expect(lead_state.fields['email']).to include('value' => nil, 'status' => 'faltante')
+      expect(contact.reload.email).to be_nil
+    end
+  end
+
   describe 'proposta-template-local RF-26/RF-32: nao_informado' do
     let(:required_fields) { ['Nome', 'Profundidade de interesse'] }
     let(:contact) { create(:contact, account: account, name: '', custom_attributes: {}) }

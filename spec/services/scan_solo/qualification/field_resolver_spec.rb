@@ -296,6 +296,26 @@ RSpec.describe ScanSolo::Qualification::FieldResolver do
     end
   end
 
+  describe 'correção de loops RF-01: #unanswered_labels' do
+    let(:labels) { ['Área', 'Cidade / UF', 'Bairro', 'Empresa', 'budget'] }
+
+    it 'lists only the faltante required fields, labels outside the catalog included' do
+      writer.apply_field!(key: 'area', value: '800 m²', status: 'inferido', source_message_id: 1)
+      writer.apply_field!(key: 'cidade_uf', value: 'Rio/RJ', status: 'confirmado', source_message_id: 1)
+      writer.apply_field!(key: 'bairro', value: 'não sei', status: 'nao_informado', source_message_id: 1)
+
+      expect(resolver.unanswered_labels).to eq(%w[Empresa budget])
+    end
+
+    it 'keeps inferido unsatisfied for the other consumers' do
+      writer.apply_field!(key: 'area', value: '800 m²', status: 'inferido', source_message_id: 1)
+
+      expect(described_class::SATISFIED_STATUSES).to eq(%w[confirmado nao_informado])
+      expect(resolver.missing_labels).to include('Área')
+      expect(resolver.collected).not_to have_key('Área')
+    end
+  end
+
   describe 'RF-08 proposal gate: #proposal_gate_missing_labels' do
     let(:labels) { ['Área'] }
 

@@ -45,7 +45,8 @@
 # `bulk_incomplete` (a relevant pending key not asked). Both regenerate too;
 # `confirmed_field_question` and `field_not_missing` apply in every mode.
 class ScanSolo::AiTurn::OutputValidator
-  PRICE_PATTERN = /r\$\s?\d|\b\d+([.,]\d{2})?\s?reais\b/i
+  # Correção de loops RF-04/RNF-03: a percentage discount is a price claim too.
+  PRICE_PATTERN = /r\$\s?\d|\b\d+([.,]\d{2})?\s?reais\b|\d\s?%\s(de\s)?desconto|desconto\sde\s\d/i
   PROPOSAL_SENT_PATTERN = /proposta (foi )?enviada|enviei a proposta/i
   DELIVERY_STATUS_PATTERN = /pedido entregue|entrega confirmada|status da entrega/i
 

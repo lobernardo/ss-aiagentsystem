@@ -88,14 +88,15 @@ RSpec.describe 'ScanSolo escalação comercial wa.me' do # rubocop:disable RSpec
     opportunity.update!(email_redirect_count: 1)
   end
 
-  # Escalação filtrada RF-01: before qualificado every trigger is redirected by e-mail.
+  # Escalação filtrada RF-01: before qualificado no trigger gets the link;
+  # correção de loops RF-04: only the price reasons get the e-mail text.
   describe '(a) the 4 triggers in em_contato (escalação filtrada RF-01, RF-12)' do
-    %w[duvida_proposta assunto_orcamento duvida_sem_resposta pedido_humano].each do |reason|
-      it "redirects #{reason} by e-mail with no link, no mark and no commercial notice" do
+    { 'duvida_proposta' => true, 'assunto_orcamento' => true, 'duvida_sem_resposta' => false, 'pedido_humano' => false }.each do |reason, by_email|
+      it "answers #{reason} #{by_email ? 'with' : 'without'} the e-mail, with no link, no mark and no commercial notice" do
         turn = run_turn(create_message('Quero falar com uma pessoa, por favor.'), escalation(reason))
 
         expect(turn.invocation_status).to eq('succeeded')
-        expect(ai_replies.sole.content).to include('vendas@example.com')
+        expect(ai_replies.sole.content.include?('vendas@example.com')).to be(by_email)
         expect(ai_replies.sole.content).not_to include('wa.me/', '{{')
         expect(opportunity.reload).to have_attributes(escalation_reason: nil, escalated_to_commercial_at: nil, email_redirect_count: 0)
         expect(events('commercial.escalated')).to be_none

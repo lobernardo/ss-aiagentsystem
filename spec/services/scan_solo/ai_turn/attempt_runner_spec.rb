@@ -241,7 +241,32 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
       end
     end
 
+    # An AI reply already sent in the conversation.
+    def create_reply(text)
+      create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :outgoing, content: text)
+    end
+
+    # A later turn of the same conversation; returns the text of its single public reply.
+    def reply_to(text)
+      incoming = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, sender: contact,
+                                  content: text)
+      next_turn = ScanSolo::AiTurn.create!(message: incoming, conversation: conversation, correlation_id: SecureRandom.uuid,
+                                           guardrail_outcome: turn.guardrail_outcome)
+      described_class.call(turn: next_turn, message: incoming, config: config, result: result, opportunity: opportunity, pending_updates: [])
+      ai_replies.where('messages.id > ?', incoming.id).sole.content
+    end
+
+    def human_request(key, **)
+      I18n.t("scan_solo.commercial.human_request.#{key}", **)
+    end
+
+    def published_link
+      ScanSolo::Commercial::WhatsappLink.build(config: config, opportunity: opportunity.reload)
+    end
+
     context 'when the lead is em_qualificacao with missing fields (RF-02)' do
+      let(:reason) { 'assunto_orcamento' }
+
       it 'replies with the e-mail-first text asking only missing fields' do
         expect(run_attempt).to have_attributes(status: :sent, violation: nil)
 
@@ -257,13 +282,133 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
 
       context 'when the model reply already carries the e-mail and asks a missing field' do
         let(:asked_fields) { ['metragem'] }
-        let(:content) { "Os valores vêm na proposta por e-mail (vendas@example.com). #{described_class::PLACEHOLDER} Qual a metragem da área?" }
+        let(:content) { 'Os valores vêm na proposta por e-mail (vendas@example.com). Qual a metragem da área?' }
 
-        it 'keeps the model reply and drops the placeholder (RF-06)' do
+        it 'keeps the model reply' do
           expect(run_attempt).to have_attributes(status: :sent, violation: nil)
 
-          expect(sent_reply).to eq('Os valores vêm na proposta por e-mail (vendas@example.com).  Qual a metragem da área?')
+          expect(sent_reply).to eq(content)
           expect(turn.reload.context_snapshot['asked_fields']).to eq(['metragem'])
+        end
+      end
+
+      context 'when the model reply carries the e-mail, asks a missing field and announces the refused contact' do
+        let(:asked_fields) { ['metragem'] }
+        let(:content) { "Escreva para vendas@example.com ou chame no WhatsApp: #{described_class::PLACEHOLDER}. Qual a metragem da área?" }
+
+        it 'replaces it with the complete e-mail-first text' do
+          expect(run_attempt).to have_attributes(status: :sent, violation: nil)
+
+          expect(sent_reply).to eq(email_first(:before_qualified_ask, fields: 'Metragem'))
+          expect(turn.reload.context_snapshot['asked_fields']).to eq(['metragem'])
+        end
+
+        it 'replaces it with the human request text on pedido_humano' do
+          actions.first['params']['reason'] = 'pedido_humano'
+
+          expect(run_attempt).to have_attributes(status: :sent, violation: nil)
+
+          expect(sent_reply).to eq(human_request(:first))
+          expect(turn.reload.context_snapshot['asked_fields']).to eq([])
+        end
+      end
+
+      %i[before_qualified before_qualified_ask].each do |key|
+        it "keeps the model reply once #{key} was sent in the conversation (correção de loops RF-04)" do
+          create_reply(email_first(key, fields: 'Metragem'))
+          create_reply('Outra resposta')
+          result.content = 'O valor depende da metragem.'
+
+          expect(reply_to('E o preço?')).to eq('O valor depende da metragem.')
+        end
+      end
+
+      it 'uses the fallback when a reply after the e-mail-first text announces the refused contact' do
+        create_reply(email_first(:before_qualified))
+
+        expect(reply_to('E o preço?')).to eq(I18n.t('scan_solo.qualification.fallback_reply.generic'))
+      end
+
+      it 'keeps the model reply on the turn that offers the collection list (correção de loops RF-04)' do
+        turn.update!(context_snapshot: { 'collection_offer_instructed' => true })
+        result.content = 'Prefere receber a lista completa do que preciso?'
+
+        run_attempt
+
+        expect(sent_reply).to eq('Prefere receber a lista completa do que preciso?')
+        expect(opportunity.lead_state.reload.collection_offered_at).to be_present
+      end
+
+      { 'duvida_sem_resposta' => 'scan_solo.qualification.fallback_reply.generic',
+        'pedido_humano' => 'scan_solo.commercial.human_request.first' }.each do |other_reason, text_key|
+        it "never sends the e-mail-first text for #{other_reason} (correção de loops RF-04)" do
+          actions.first['params']['reason'] = other_reason
+
+          run_attempt
+
+          expect(refusal_events.sole.payload).to include('refusal' => 'etapa_nao_qualificada', 'reason' => other_reason)
+          expect(sent_reply).to eq(I18n.t(text_key))
+        end
+      end
+    end
+
+    context 'when the lead asks for a person before qualificado (correção de loops RF-05)' do
+      it 'keeps the model reply on the 1st request when it announces no contact' do
+        result.content = 'Sou o especialista virtual da ScanSOLO. Posso adiantar por aqui?'
+
+        run_attempt
+
+        expect(sent_reply).to eq('Sou o especialista virtual da ScanSOLO. Posso adiantar por aqui?')
+        expect(escalation_events).to be_none
+      end
+
+      it 'answers the 1st, 2nd and 3rd requests with first, approved and approved_repeat, 1 message each' do
+        replies = Array.new(3) { reply_to('Falar com atendente') }
+
+        link = published_link
+        expect(replies).to eq([human_request(:first), human_request(:approved, link: link, email: 'vendas@example.com'),
+                               human_request(:approved_repeat, link: link, email: 'vendas@example.com')])
+        expect(replies.map { |reply| reply.scan('https://wa.me/').size }).to eq([0, 1, 1])
+        expect(replies.last).to end_with(link)
+        expect(escalation_events.count).to eq(2)
+        expect(opportunity.reload).to have_attributes(stage: 'em_qualificacao', escalation_reason: 'pedido_humano')
+      end
+
+      it 'keeps the human request text when the approved turn also concludes the qualification' do
+        reply_to('Falar com atendente')
+        turn.update!(guardrail_outcome: { 'allowed_actions' => %w[escalate_to_commercial qualification_field] })
+        actions << { 'action_id' => 'qualification_field', 'params' => { 'fields' => { 'metragem' => '500' } } }
+
+        reply = reply_to('São 500 m². Quero falar com atendente')
+
+        expect(opportunity.reload).to be_qualificado
+        expect(reply).to eq(human_request(:approved, link: published_link, email: 'vendas@example.com'))
+      end
+    end
+
+    context 'when the lead asks whether it is an AI, signalled as pedido_humano (correção de loops RF-06)' do
+      { em_qualificacao: false, qualificado: true }.each do |stage, quote_sent|
+        context "when the lead is #{stage}" do
+          before do
+            opportunity.update!(stage: stage)
+            send_quote_request! if quote_sent
+          end
+
+          it 'replaces a reply that announces the contact, with no link and no commercial audit' do
+            reply = reply_to('Estou conversando com inteligência artificial?')
+
+            expect(reply).to eq(human_request(:first))
+            expect(reply).not_to include('https://wa.me/', '{{')
+            expect(escalation_events.or(refusal_events)).to be_none
+          end
+
+          it 'keeps the model reply both times, with 0 escalations and the counter unchanged' do
+            result.content = 'Sou o especialista virtual da ScanSOLO.'
+
+            expect(Array.new(2) { reply_to('Estou conversando com inteligência artificial?') }).to all(eq('Sou o especialista virtual da ScanSOLO.'))
+            expect(escalation_events.or(refusal_events)).to be_none
+            expect(opportunity.reload).to have_attributes(email_redirect_count: 0, escalated_to_commercial_at: nil)
+          end
         end
       end
     end
@@ -376,6 +521,12 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
 
         expect(sent_reply).to eq(email_first(:quote_pending))
         expect(opportunity.reload).to have_attributes(email_redirect_count: 0, escalated_to_commercial_at: nil)
+      end
+
+      it 'replies the variant when quote_pending was the last message (correção de loops RF-07)' do
+        create_reply(email_first(:quote_pending))
+
+        expect(reply_to('E o prazo?')).to eq(email_first(:quote_pending_repeat))
       end
     end
 
@@ -571,6 +722,85 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
       expect(opportunity.lead_state.reload.collection_mode).to eq('em_bloco')
       expect(ScanSolo::LeadStateEvent.where(key: 'collection_mode').count).to eq(1)
       expect(ai_replies.count).to eq(1)
+    end
+  end
+
+  describe 'fallback reply (correção de loops RF-03, RF-07)' do
+    let(:pending_updates) { [] }
+    let(:actions) { [] }
+    let(:writer) { ScanSolo::LeadState::Writer.new(lead_state: opportunity.lead_state) }
+
+    before { writer.set_intent!(intent: 'orcamento', source_message_id: nil) }
+
+    def fallback_text(key, **)
+      I18n.t("scan_solo.qualification.fallback_reply.#{key}", **)
+    end
+
+    # Returns the text of the single public reply of a fallback attempt sent after `last_reply`.
+    def fallback_after(last_reply)
+      previous = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :outgoing, content: last_reply)
+      expect(described_class.call(turn: turn, message: message, config: config, result: result, opportunity: opportunity,
+                                  pending_updates: [], fallback: true)).to have_attributes(status: :sent, violation: nil)
+      ai_replies.where('messages.id > ?', previous.id).sole.content
+    end
+
+    it 'asks the next required field' do
+      expect(fallback_after('Olá!')).to eq(fallback_text(:ask, fields: 'Metragem'))
+      expect(turn.reload.context_snapshot['asked_fields']).to eq(['metragem'])
+    end
+
+    it 'sends ask_repeat when the last message asked the same field' do
+      expect(fallback_after(fallback_text(:ask, fields: 'Metragem'))).to eq(fallback_text(:ask_repeat, fields: 'Metragem'))
+    end
+
+    it 'sends concluded_repeat when the last message was concluded' do
+      writer.complete!(at: 1.hour.ago)
+
+      expect(fallback_after(fallback_text(:concluded))).to eq(fallback_text(:concluded_repeat))
+    end
+
+    context 'when only complementary fields are missing' do
+      before do
+        # A required field outside the catalog keeps the qualification open.
+        ScanSolo::AiAgentConfig.draft_for!(account).update!(required_qualification_fields: ['Campo fora do catálogo'])
+        ScanSolo::AiAgent::PublishService.new(account: account).call
+      end
+
+      it 'asks nothing and sends the generic text' do
+        expect(fallback_after('Olá!')).to eq(fallback_text(:generic))
+        expect(turn.reload.context_snapshot['asked_fields']).to eq([])
+      end
+
+      it 'sends generic_repeat when the last message was generic' do
+        expect(fallback_after(fallback_text(:generic))).to eq(fallback_text(:generic_repeat))
+      end
+    end
+
+    context 'with em_bloco' do
+      before do
+        ScanSolo::AiAgentConfig.draft_for!(account).update!(required_qualification_fields: %w[Metragem Bairro])
+        ScanSolo::AiAgent::PublishService.new(account: account).call
+        writer.record_collection_offer!(at: 1.hour.ago, source_message_id: nil)
+      end
+
+      it 'asks only the missing required fields after the turn that started it' do
+        writer.set_collection_mode!(mode: 'em_bloco', source_message_id: nil)
+        pending = ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config).relevant_pending_keys
+
+        fallback_after('Olá!')
+
+        expect(turn.reload.context_snapshot['asked_fields']).to match_array(%w[metragem bairro])
+        expect(pending.size).to be > 2
+      end
+
+      it 'asks every relevant pending field on the turn that starts it' do
+        writer.set_collection_mode!(mode: 'em_bloco', source_message_id: message.id)
+        pending = ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config).relevant_pending_keys
+
+        fallback_after('Olá!')
+
+        expect(turn.reload.context_snapshot['asked_fields']).to eq(pending)
+      end
     end
   end
 

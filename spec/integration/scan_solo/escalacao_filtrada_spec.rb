@@ -156,16 +156,18 @@ RSpec.describe 'ScanSolo escalação filtrada' do # rubocop:disable RSpec/Descri
     end
 
     describe 'Azanis: each escalation reason and a negotiation (RF-01, RF-12, RF-16)' do
-      it 'redirects every request by e-mail with 0 marks, 0 escalations and the counter unchanged' do
+      it 'sends the e-mail text once, with 0 marks, 0 escalations and the counter unchanged (correção de loops RF-04, RF-07)' do
         requests = ScanSolo::PipelineOpportunity::ESCALATION_REASONS.map { |reason| escalation(reason) } + [negotiation]
 
-        requests.each do |response|
-          _turn, reply = run_turn('Qual a previsão da cotação?', response)
+        replies = requests.map { |response| run_turn('Qual a previsão da cotação?', response).last }
 
-          expect_redirected_without_link(reply)
-        end
+        expect(replies.count { |reply| reply.start_with?(email_first(:before_qualified)) }).to eq(1)
+        expect(replies.each_cons(2).count { |previous, current| previous == current }).to eq(0)
+        expect(replies.join("\n")).not_to include('wa.me/', 'api.whatsapp.com', '{{')
+        expect(opportunity.reload).to have_attributes(stage: 'em_qualificacao', escalated_to_commercial_at: nil, escalation_reason: nil,
+                                                      email_redirect_count: 0)
+        expect(events('commercial.escalated')).to be_none
         expect(ScanSolo::Notifications::Publisher).not_to have_received(:call)
-        expect(opportunity.reload.stage).to eq('em_qualificacao')
         expect(commercial_status).to eq('nao_encaminhado')
       end
     end

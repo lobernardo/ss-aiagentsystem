@@ -27,16 +27,25 @@
 #    (eligibility gate, 1 decision per turn); without one, the standard
 #    negotiation reply when RequestService ran;
 # 4. the turn's commercial decision, read from its `correlation_id` audits,
-#    picks the reply (escalação filtrada RF-01..RF-05, RF-08): approved -> the
-#    escalation reply (link placeholder + published `quote_recipient_email`);
-#    `etapa_nao_qualificada` -> the model reply when it carries the published
-#    e-mail and asks the eligible field(s), else the fixed e-mail-first text
-#    asking them (`quote_pending` when this attempt just concluded the
-#    qualification); `orcamento_nao_enviado` -> `quote_pending` (over the
-#    completion reply); `primeiro_pedido_email` -> `quote_sent`. Then the
-#    commercial link (ScanSolo::Commercial::WhatsappLink, published number
-#    only) replaces the first placeholder only when this attempt escalated;
-#    every other placeholder is dropped (RF-06, RF-07);
+#    picks the reply (escalação filtrada RF-01..RF-05, RF-08; correção de
+#    loops RF-04..RF-06):
+#    - approved -> the escalation reply (link + published
+#      `quote_recipient_email`), or the `human_request` one when the gate
+#      approved it before `qualificado`;
+#    - `etapa_nao_qualificada` -> `quote_pending` when this attempt just
+#      concluded the qualification; for a price, deadline or negotiation
+#      request, the fixed e-mail-first text asking the next required field(s),
+#      at most once per conversation, unless the model reply already carries
+#      the published e-mail and asks; otherwise the model reply. A model reply
+#      announcing the refused contact never goes out: a complete fixed text
+#      replaces it;
+#    - `orcamento_nao_enviado` -> `quote_pending` (over the completion reply);
+#      `primeiro_pedido_email` -> `quote_sent`;
+#    - no decision -> the model reply; an "é uma IA?" question whose reply
+#      announces the contact gets the `human_request` text, in any stage.
+#    Then the commercial link (ScanSolo::Commercial::WhatsappLink, published
+#    number only) replaces the first placeholder only when this attempt
+#    escalated; every other placeholder is dropped (RF-06, RF-07);
 # 5. ScanSolo::AiTurn::OutputValidator checks the reply against the reloaded
 #    lead state projection and the model's `asked_fields` (RF-11, RF-12,
 #    RF-22), the commercial link (always given with a published number), the
@@ -53,14 +62,19 @@
 # reply with a fixed one built from the updated lead state, so the customer
 # always gets an answer: the completion reply when the attempt concludes, a
 # notice that new data goes with the request once concluded, the next
-# eligible field(s) of a budget intent (every relevant pending key in
-# `em_bloco`), else a generic question.
+# required field of a budget intent (every relevant pending key on the turn
+# that starts `em_bloco`, every missing required one on its next turns), never
+# a complementary one, else a generic question. A repeatable fixed text equal
+# to the last public message is replaced by its variant (correção de loops
+# RF-03, RF-07).
 class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
   Result = Struct.new(:status, :violation, keyword_init: true)
 
   TURN_SCOPED_PARAMS = ScanSolo::AiTurn::PromptBuilder::TURN_SCOPED_PARAMS
   QUALIFIED_STAGES = ScanSolo::Commercial::EscalationGate::QUALIFIED_STAGES
   PLACEHOLDER = ScanSolo::Commercial::WhatsappLink::PLACEHOLDER
+  HUMAN_REQUEST = ScanSolo::Commercial::EscalationService::HUMAN_REQUEST
+  EMAIL_FIRST_REASONS = %w[assunto_orcamento negociacao duvida_proposta].freeze
   LEAD_STATE_LABELS = ScanSolo::AiTurn::LeadStatePrompt::CATALOG_LABELS
 
   # rubocop:disable Metrics/ParameterLists
@@ -103,7 +117,7 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
 
   private
 
-  attr_reader :turn, :message, :config, :result, :opportunity, :pending_updates, :fallback, :commercial_link
+  attr_reader :turn, :message, :config, :result, :opportunity, :pending_updates, :fallback
 
   def apply_pending_updates!
     writer = ScanSolo::LeadState::Writer.new(lead_state: opportunity.lead_state)
@@ -139,7 +153,7 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
     end
     if opportunity
       handle_commercial_request!(evidence)
-      apply_commercial_outcome!(concluded)
+      apply_commercial_outcome!(concluded, evidence)
     end
     resolve_commercial_link!
   end
@@ -171,12 +185,14 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
   end
 
   def commercial_request_reason(evidence, stage)
-    reasons = model_escalation_reasons
-    negotiation = reasons.include?('negociacao') ||
-                  evidence.any? { |item| item in { action_id: 'lead_state_update', result: { negotiation_requested: true } } }
-    return 'negociacao' if negotiation
+    return 'negociacao' if negotiation_requested?(evidence)
 
-    'duvida_proposta' if reasons.include?('duvida_proposta') && stage == 'qualificado'
+    'duvida_proposta' if model_escalation_reasons.include?('duvida_proposta') && stage == 'qualificado'
+  end
+
+  def negotiation_requested?(evidence)
+    model_escalation_reasons.include?('negociacao') ||
+      evidence.any? { |item| item in { action_id: 'lead_state_update', result: { negotiation_requested: true } } }
   end
 
   # Read from the model's params: a refused action result carries no reason (CT-01).
@@ -186,64 +202,141 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
     end
   end
 
-  def apply_commercial_outcome!(concluded)
-    decision = turn_commercial_decision
+  def apply_commercial_outcome!(concluded, evidence)
     email = config.quote_recipient_email
 
-    case decision
+    case turn_commercial_decision
     when 'approved'
-      replace_reply!(I18n.t('scan_solo.negotiation.escalation_reply', link: PLACEHOLDER, email: email))
+      reply_approved!(email)
     when 'etapa_nao_qualificada'
-      concluded ? replace_reply!(I18n.t('scan_solo.commercial.email_first.quote_pending', email: email)) : reply_before_qualified!(email)
+      concluded ? reply_quote_pending!(email) : reply_before_qualified!(email, evidence)
     when 'orcamento_nao_enviado'
-      replace_reply!(I18n.t('scan_solo.commercial.email_first.quote_pending', email: email))
+      reply_quote_pending!(email)
     when 'primeiro_pedido_email'
       replace_reply!(I18n.t('scan_solo.commercial.email_first.quote_sent', email: email))
+    when nil
+      reply_identity_question!
     end
   end
 
   # 'approved', a CT-01 refusal symbol or nil (no commercial request this turn).
   def turn_commercial_decision
-    events = ScanSolo::AuditEvent.where(subject: opportunity, correlation_id: turn.correlation_id,
-                                        event_type: [ScanSolo::Commercial::EscalationService::EVENT,
-                                                     ScanSolo::Commercial::EscalationService::REFUSED_EVENT]).to_a
-    return 'approved' if events.any? { |event| event.event_type == ScanSolo::Commercial::EscalationService::EVENT }
+    return 'approved' if escalation_event
 
-    events.first&.payload&.dig('refusal')
+    turn_commercial_event(ScanSolo::Commercial::EscalationService::REFUSED_EVENT)&.payload&.dig('refusal')
+  end
+
+  def escalation_event
+    turn_commercial_event(ScanSolo::Commercial::EscalationService::EVENT)
+  end
+
+  def turn_commercial_event(event_type)
+    ScanSolo::AuditEvent.find_by(subject: opportunity, correlation_id: turn.correlation_id, event_type: event_type)
   end
 
   def escalated_in_attempt?
     opportunity.present? && turn_commercial_decision == 'approved'
   end
 
-  # RF-01/RF-02: the model reply stays when it already carries the published
-  # e-mail and, with an eligible field, asks something; otherwise the fixed
-  # e-mail-first text asks the next eligible field(s).
-  def reply_before_qualified!(email)
+  # The stage is the one the gate decided on: this attempt may have concluded
+  # the qualification after approving a request for a person. The link goes in
+  # already built, so the text can be compared with the last message sent.
+  def reply_approved!(email)
+    if QUALIFIED_STAGES.include?(escalation_event.payload['stage'])
+      replace_reply!(I18n.t('scan_solo.negotiation.escalation_reply', link: PLACEHOLDER, email: email))
+    else
+      replace_reply!(unrepeated_text('scan_solo.commercial.human_request.approved', 'scan_solo.commercial.human_request.approved_repeat',
+                                     link: commercial_link, email: email))
+    end
+  end
+
+  def reply_quote_pending!(email)
+    replace_reply!(unrepeated_text('scan_solo.commercial.email_first.quote_pending', 'scan_solo.commercial.email_first.quote_pending_repeat',
+                                   email: email))
+  end
+
+  # Correção de loops RF-06: "é uma IA?" is no commercial request, so the
+  # contact its reply announces has no link to go with.
+  def reply_identity_question!
+    reply_human_request! if promises_contact? && ScanSolo::Commercial::Rules.identity_question?(message.content)
+  end
+
+  def reply_human_request!
+    replace_reply!(I18n.t('scan_solo.commercial.human_request.first'))
+  end
+
+  def reply_before_qualified!(email, evidence)
+    return drop_promised_contact! unless email_first_due?(email, evidence)
+
     keys = email_first_keys(ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config))
-    return if !fallback && result.content.to_s.include?(email) && (keys.empty? || result.asked_fields.present?)
+    return if model_reply_email_first?(email, keys)
 
     content = if keys.any?
                 I18n.t('scan_solo.commercial.email_first.before_qualified_ask', email: email, fields: field_labels(keys))
               else
                 I18n.t('scan_solo.commercial.email_first.before_qualified', email: email)
               end
+    replace_reply!(content, asked_fields: keys)
+  end
+
+  # RF-01/RF-02: the model reply stays when it already carries the published
+  # e-mail, announces no refused contact and, with a required field missing,
+  # asks something.
+  def model_reply_email_first?(email, keys)
+    return false if fallback || promises_contact?
+
+    result.content.to_s.include?(email) && (keys.empty? || result.asked_fields.present?)
+  end
+
+  # Correção de loops RF-04: only a price, deadline or negotiation request, and
+  # once per conversation (`before_qualified` is the prefix of
+  # `before_qualified_ask`). The turn that offers the data list keeps the
+  # model's offer, which ResponseSender records as made.
+  def email_first_due?(email, evidence)
+    return false if turn.context_snapshot['collection_offer_instructed'] && !fallback
+    return false unless negotiation_requested?(evidence) || model_escalation_reasons.intersect?(EMAIL_FIRST_REASONS)
+
+    text = I18n.t('scan_solo.commercial.email_first.before_qualified', email: email)
+    public_replies.where('content LIKE ?', "#{Message.sanitize_sql_like(text)}%").none?
+  end
+
+  # The refused request gets no link, so a model reply announcing it would go
+  # out unfinished.
+  def drop_promised_contact!
+    return unless promises_contact?
+
+    model_escalation_reasons.include?(HUMAN_REQUEST) ? reply_human_request! : reply_fallback!
+  end
+
+  def promises_contact?
+    result.content.to_s.include?(PLACEHOLDER)
+  end
+
+  def replace_reply!(content, asked_fields: [])
     @result = result.dup.tap do |reply|
       reply.content = content
-      reply.asked_fields = keys
+      reply.asked_fields = asked_fields
     end
   end
 
-  def replace_reply!(content)
-    @result = result.dup.tap do |reply|
-      reply.content = content
-      reply.asked_fields = []
-    end
+  # Correção de loops RF-07: the variant when the last public message is this same text.
+  def unrepeated_text(key, repeat_key, **)
+    text = I18n.t(key, **)
+    text == public_replies.order(:id).last&.content ? I18n.t(repeat_key, **) : text
+  end
+
+  def public_replies
+    message.conversation.messages.outgoing.where(private: false)
+  end
+
+  def commercial_link
+    return unless opportunity
+
+    @commercial_link ||= ScanSolo::Commercial::WhatsappLink.build(config: config, opportunity: opportunity)
   end
 
   # RF-06/RF-07: the link only goes in when this attempt escalated.
   def resolve_commercial_link!
-    @commercial_link = ScanSolo::Commercial::WhatsappLink.build(config: config, opportunity: opportunity) if opportunity
     content = result.content.to_s
     content = if commercial_link && escalated_in_attempt?
                 content.sub(PLACEHOLDER) { commercial_link }.gsub(PLACEHOLDER, '')
@@ -260,18 +353,14 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
   def reply_fallback!
     lead_state = ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config) if opportunity
     keys = fallback_keys(lead_state)
-    content = if lead_state&.qualification&.fetch(:status) == 'concluida'
-                I18n.t('scan_solo.qualification.fallback_reply.concluded')
-              elsif keys.any?
-                I18n.t('scan_solo.qualification.fallback_reply.ask', fields: field_labels(keys))
-              else
-                I18n.t('scan_solo.qualification.fallback_reply.generic')
-              end
-
-    @result = result.dup.tap do |reply|
-      reply.content = content
-      reply.asked_fields = keys
-    end
+    key = if lead_state&.qualification&.fetch(:status) == 'concluida'
+            'concluded'
+          else
+            keys.any? ? 'ask' : 'generic'
+          end
+    content = unrepeated_text("scan_solo.qualification.fallback_reply.#{key}", "scan_solo.qualification.fallback_reply.#{key}_repeat",
+                              fields: field_labels(keys))
+    replace_reply!(content, asked_fields: keys)
   end
 
   def fallback_keys(lead_state)
@@ -282,9 +371,12 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
 
   def email_first_keys(lead_state)
     return [] unless lead_state&.qualification&.fetch(:status) == 'em_andamento'
-    return lead_state.relevant_pending_keys if lead_state.collection[:mode] == 'em_bloco'
 
-    lead_state.eligible_keys.first(1)
+    bulk = lead_state.collection[:mode] == 'em_bloco'
+    return lead_state.relevant_pending_keys if bulk && lead_state.collection[:mode_source_message_id] == message.id
+
+    required = lead_state.eligible_keys & lead_state.status[:missing_fields]
+    bulk ? required : required.first(1)
   end
 
   def field_labels(keys)

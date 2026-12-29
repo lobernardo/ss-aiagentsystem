@@ -6,11 +6,11 @@
 
 ### Storage
 
-- Engine: PostgreSQL 16 with the pgvector extension (`pgvector/pgvector:pg16` in `docker-compose.yaml`; gems `pg`, `pgvector`, `neighbor`).
-- Schema: `db/schema.rb`. Migrations: `db/migrate/` (227 files). ScanSolo tables span `20260918005004_create_scan_solo_conversation_extensions.rb` → `20261013100001_create_scan_solo_proposal_templates.rb`.
+- Engine: PostgreSQL 16 with the pgvector extension (`pgvector/pgvector:pg16` in `docker-compose.yaml`, `0.8.1-pg16` in `docker-compose.production.yaml`; gems `pg`, `pgvector`, `neighbor`).
+- Schema: `db/schema.rb`, 124 tables, 26 of them `scan_solo_*`. Migrations: `db/migrate/` (227 files). ScanSolo tables span `20260918005004_create_scan_solo_conversation_extensions.rb` → `20261108100002_create_scan_solo_report_snapshots.rb`. Latest ScanSolo migration: `20261116100001_add_email_redirect_count_to_scan_solo_pipeline_opportunities.rb`.
 - Migration tool: ActiveRecord migrations, run by `bundle exec rails db:chatwoot_prepare` (Procfile `release`). DB triggers via hairtrigger.
 - Column annotations in model headers via annotaterb (`.annotaterb.yml`).
-- All ScanSolo tables use the `scan_solo_` prefix (`self.table_name`). No columns are added to native Chatwoot tables except the `Account` flag `has_flags 1 => :scansolo_enabled` (`app/models/account.rb`).
+- All ScanSolo tables use the `scan_solo_` prefix (`self.table_name`). The only column added to a native Chatwoot table is `accounts.scansolo_feature_flags` bigint, bit 1 = `scansolo_enabled` (`has_flags` in `app/models/account.rb`).
 - Chatwoot core entities (Account, Inbox, Contact, Conversation, Message, User) are reused as-is.
 
 ### Entities
@@ -29,14 +29,14 @@
 | Table | Key columns | Relationships / invariants |
 |---|---|---|
 | `scan_solo_lead_states` | `intent`, `qualification_status` (`em_andamento`/`concluida`), `qualification_completed_at`, `next_action`, `next_action_recorded_at`, `authorized_actions` jsonb `[]`, `fields` jsonb `{}`, `collection_offered_at`, `collection_mode` | UNIQUE `opportunity_id`; created in `PipelineOpportunity` `after_create` |
-| `scan_solo_lead_state_events` | `subject`, `key`, `previous_value/status`, `new_value/status`, `source_message_id`, `source_attachment_id` | belongs_to lead_state; history of field changes |
+| `scan_solo_lead_state_events` | `subject`, `key`, `previous_value/status`, `new_value/status`, `source_message_id`, `source_attachment_id` | belongs_to lead_state; `subject` = `field/intent/next_action/collection_mode` |
 
 #### AI agent and turns
 
 | Table | Key columns | Relationships / invariants |
 |---|---|---|
-| `scan_solo_ai_agent_configs` | `status` (`draft`/`published`), `enabled`, `allowed_inbox_ids` jsonb, `opt_out_keywords` jsonb, `forbidden_subjects` jsonb, `qualification_playbook` jsonb, `required_qualification_fields` jsonb, `model_provider`, `model_selection`, `persona`, `objective`, `instructions`, `commercial_whatsapp_number`, `require_proposal_approval` (default true), `quote_email_validation_mode` (default true) | per account; `published_for(account)`, `draft_for!(account)` |
-| `scan_solo_ai_turns` | `invocation_status` (`pending/suppressed/succeeded/failed`), `correlation_id`, `context_snapshot`, `guardrail_outcome`, `action_evidence`, `knowledge_evidence` (jsonb), `input_tokens`, `output_tokens`, `latency_ms`, `cost_estimate` decimal(10,6), `model_provider`, `model_reference`, `failure_reason` | belongs_to conversation, message; optional `response_message_id` |
+| `scan_solo_ai_agent_configs` | `status` (`draft`/`published`), `enabled`, `allowed_inbox_ids` jsonb, `opt_out_keywords` jsonb, `forbidden_subjects` jsonb, `qualification_playbook` jsonb, `required_qualification_fields` jsonb, `model_provider`, `model_selection`, `persona`, `objective`, `instructions`, `commercial_whatsapp_number`, `quote_inbox_id`, `commercial_user_id`, `quote_recipient_email`, `require_proposal_approval` (default true), `quote_email_validation_mode` (default true) | UNIQUE `account_id` WHERE draft. The draft's `published_version_id` points to the published row; `published_for(account)`, `draft_for!(account)` |
+| `scan_solo_ai_turns` | `invocation_status` (`pending/suppressed/succeeded/failed`), `correlation_id`, `context_snapshot`, `guardrail_outcome`, `action_evidence`, `knowledge_evidence` (jsonb), `input_tokens`, `output_tokens`, `latency_ms`, `cost_estimate` decimal(10,6), `model_provider`, `model_reference`, `failure_reason` | UNIQUE `message_id` (1 turn per message), UNIQUE `correlation_id`; belongs_to conversation, message; optional `response_message_id` |
 | `scan_solo_agent_actions` | `action_id` (UNIQUE), `classification` enum, `schema` jsonb | synced from `Actions::Registry::HANDLERS` |
 | `scan_solo_agent_action_executions` | `idempotency_key` (UNIQUE), `params` jsonb, `status` (`pending/executed/failed`), `confirmed_at`, `correlation_id` | optional turn, audit_event |
 
@@ -45,41 +45,41 @@
 | Table | Key columns | Relationships / invariants |
 |---|---|---|
 | `scan_solo_knowledge_sources` | `source_type` (`document/faq/company_info`), `index_status` (`pending/indexing/indexed/failed`), `title`, `content`, `origin`, `enabled`, `chunk_count`, `indexed_at`, `index_error` | per account; `added_by` user |
-| `scan_solo_knowledge_chunks` | `content`, `position`, `embedding vector(1536)` | belongs_to source; pgvector column from `20260918030002_add_embedding_to_scan_solo_knowledge_chunks.rb` |
+| `scan_solo_knowledge_chunks` | `content`, `position`, `embedding vector(1536)` | belongs_to source; pgvector column from `20260918030002_add_embedding_to_scan_solo_knowledge_chunks.rb`, without a vector index |
 
 #### Cadence and templates
 
 | Table | Key columns | Relationships / invariants |
 |---|---|---|
 | `scan_solo_cadence_definitions` | `stage`, `version`, `offsets` jsonb (e.g. `[2, 24, 48, 96]`), `active` | UNIQUE (`stage`, `version`) |
-| `scan_solo_cadence_enrollments` | `status` (`active/paused/cancelled/completed`), `current_step`, `next_attempt_at`, `paused_at` | belongs_to opportunity, cadence_definition |
-| `scan_solo_cadence_attempts` | `result` (`scheduled/sent/skipped/failed/cancelled/dispatched`), `step`, `scheduled_at`, `sent_at`, `template_reference`, `cadence_version`, `last_block_reason`, `external_error` | belongs_to enrollment; optional message. `TERMINAL_RESULTS = sent skipped failed cancelled` |
-| `scan_solo_template_mappings` | `stage` (`novo_lead/em_contato/em_qualificacao/proposta_enviada`), `step`, `template_name`, `language`, `params` jsonb | per account; `PARAM_SOURCES = contact_name contact_first_name agent_name stage_label static` |
+| `scan_solo_cadence_enrollments` | `status` (`active/paused/cancelled/completed`), `current_step`, `next_attempt_at`, `paused_at` | belongs_to opportunity, cadence_definition; UNIQUE (`opportunity_id`, `cadence_definition_id`) WHERE active or paused |
+| `scan_solo_cadence_attempts` | `result` (`scheduled/sent/skipped/failed/cancelled/dispatched`), `step`, `scheduled_at`, `sent_at`, `template_reference`, `cadence_version`, `last_block_reason`, `external_error` | UNIQUE (`enrollment_id`, `step`); belongs_to enrollment; optional message. `TERMINAL_RESULTS = sent skipped failed cancelled` |
+| `scan_solo_template_mappings` | `stage` (`novo_lead/em_contato/em_qualificacao/proposta_enviada`, or a single-template slot with null `step`: `proposta_enviada/lead_manual_inicial/proposta_acompanhamento/proposta_aviso_email`), `step`, `template_name`, `language`, `params` jsonb | UNIQUE (`account_id`, `stage`, `step`), nulls not distinct; `PARAM_SOURCES = contact_name contact_first_name agent_name stage_label static` |
 
 #### Quote and proposal
 
 | Table | Key columns | Relationships / invariants |
 |---|---|---|
-| `scan_solo_quote_requests` | `status` (`awaiting_reply/correction_requested/replied/handled_manually`), `correlation_id`, `commercial` jsonb, `rendered_snapshot` jsonb, `rendered_digest`, `sent_at`, `replied_at`, `handled_manually_at`, `update_window_ends_at` | belongs_to opportunity; e-mail conversation and message ids |
+| `scan_solo_quote_requests` | `status` (`awaiting_reply/correction_requested/replied/handled_manually`), `correlation_id`, `commercial` jsonb, `rendered_snapshot` jsonb, `rendered_digest`, `sent_at`, `replied_at`, `handled_manually_at`, `update_window_ends_at` | UNIQUE `opportunity_id`, `correlation_id`, `email_conversation_id`; e-mail conversation and message ids |
 | `scan_solo_quote_request_updates` | `version_digest`, `sent_at` | UNIQUE (`quote_request_id`, `version_digest`) |
 | `scan_solo_quote_replies` | `kind` (`unmatched/late_reply`), `status` (`pending/linked/discarded`), `resolved_at` | UNIQUE `message_id`; optional quote_request |
 | `scan_solo_proposals` | `current_version_id`, `email_conversation_id` | UNIQUE `opportunity_id`; UNIQUE `email_conversation_id` |
-| `scan_solo_proposal_versions` | `status` (`generating/generated/approved/sent/failed/awaiting_approval/rejected`), `version_number`, `is_current`, `value` decimal(12,2), `currency`, `valid_until`, `artifact_url`, `proposal_number`, `failure_reason`, `generate/send_correlation_id`, approval/rejection timestamps + polymorphic actors | belongs_to proposal; optional quote_request |
-| `scan_solo_proposal_templates` | `filename`, `byte_size`, `active` | UNIQUE `account_id` WHERE `active` (1 active template per account) |
+| `scan_solo_proposal_versions` | `status` (`generating/generated/approved/sent/failed/awaiting_approval/rejected`), `version_number`, `is_current`, `value` decimal(12,2), `currency`, `valid_until`, `artifact_url`, `artifact_sha256`, `proposal_number` (`SS-YYYY-NNNNNN`), `failure_reason`, `generate/send_correlation_id`, approval/rejection timestamps + polymorphic actors | belongs_to proposal; optional quote_request. UNIQUE (`proposal_id`, `version_number`), `proposal_number`; UNIQUE `proposal_id` WHERE `is_current`; UNIQUE `quote_request_id` WHERE generating/approved/awaiting_approval. PDF in ActiveStorage `document` |
+| `scan_solo_proposal_templates` | `filename`, `byte_size`, `sha256`, `active` | UNIQUE `account_id` WHERE `active` (1 active template per account) |
 
 #### Make, audit, reports
 
 | Table | Key columns | Relationships / invariants |
 |---|---|---|
-| `scan_solo_make_requests` | `action`, `correlation_id`, `idempotency_key`, `payload` jsonb, `status` (`pending/sent/completed/failed`), `retry_count` | dead letter at `retry_count >= 3` |
-| `scan_solo_make_callbacks` | `correlation_id`, `action`, `signature_valid`, `applied`, `rejection_reason`, `payload` jsonb | UNIQUE `correlation_id` WHERE `applied = true` (at most 1 applied callback per correlation) |
-| `scan_solo_audit_events` | `event_type`, `correlation_id`, `payload` jsonb, polymorphic `subject` (required) + `actor` | append-only via `ScanSolo::AuditLogger.record!` |
+| `scan_solo_make_requests` | `action`, `correlation_id`, `idempotency_key`, `payload` jsonb, `status` (`pending/sent/completed/failed`), `retry_count` | UNIQUE `correlation_id`, `idempotency_key`; dead letter = `failed` with `retry_count >= 3` |
+| `scan_solo_make_callbacks` | `correlation_id`, `action`, `signature_valid`, `applied`, `rejection_reason`, `payload` jsonb | UNIQUE `correlation_id` WHERE `applied = true` (at most 1 applied callback per correlation); read-only once persisted |
+| `scan_solo_audit_events` | `event_type`, `correlation_id`, `payload` jsonb, polymorphic `subject` (required) + `actor` | append-only via `ScanSolo::AuditLogger.record!`; read-only once persisted |
 | `scan_solo_report_snapshots` | `week_start` date, `payload` jsonb, `generated_at` | UNIQUE (`account_id`, `week_start`) |
 
 ### Cache
 
 - Redis mutex per conversation for AI turns: key `SCANSOLO::AI_TURN::CONVERSATION::%<conversation_id>d`, TTL `ScanSolo::AI_TURN_LOCK_TTL` (3 min) (`ScanSolo::AiTurnJob < MutexApplicationJob`).
-- Redis also backs Sidekiq queues and Rack::Attack throttles (`config/initializers/rack_attack.rb`).
+- Redis also backs Sidekiq queues, ActionCable (`config/cable.yml`) and Rack::Attack throttles (`config/initializers/rack_attack.rb`).
 
 ## Related documents
 

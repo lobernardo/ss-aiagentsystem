@@ -11,10 +11,10 @@
 | Meta WhatsApp Cloud API | Lead conversations and approved templates for cadence (`ScanSolo::Messaging::NativeTemplateSender`) |
 | Make (integromat) | Proposal generate/send scenarios; signed callbacks (`credentials.scan_solo.make.{scenario_url,secret,inbound_signing_secret}`) |
 | Gotenberg 8.37.0 | Local proposal PDF rendering (`SCANSOLO_GOTENBERG_URL`, `docker-compose.scansolo.yaml`) |
-| LLM providers (OpenAI, Anthropic, Gemini) | AI turn completions and embeddings (`config/llm.yml`, `lib/llm`, ruby_llm >= 1.14.1, ruby-openai, ai-agents >= 0.12.0) |
-| SMTP / inbound e-mail | Quote request e-mail, proposal delivery, ActionMailbox ingress (`SMTP_*`, `RAILS_INBOUND_EMAIL_SERVICE`, `MAILER_INBOUND_EMAIL_DOMAIN`) |
-| MinIO / S3 | ActiveStorage: `ProposalVersion#document`, `ProposalTemplate#file`, `KnowledgeSource#file` (`ACTIVE_STORAGE_SERVICE`, `STORAGE_ACCESS_KEY_ID`, `S3_BUCKET_NAME`) |
-| Caddy | TLS reverse proxy for `SCANSOLO_DOMAIN` (`docker-compose.scansolo.yaml`) |
+| OpenAI | ScanSolo AI turn completions and `text-embedding-3-small` embeddings (`config/llm.yml`, `lib/llm`, ruby_llm >= 1.14.1; key in `InstallationConfig` `CAPTAIN_OPEN_AI_API_KEY`). `config/llm.yml` also lists Anthropic and Gemini models for native features |
+| SMTP / inbound e-mail | Quote request e-mail, proposal delivery, IMAP fetch every minute (`Inboxes::FetchImapEmailInboxesJob`), ActionMailbox ingress (`SMTP_*`, `RAILS_INBOUND_EMAIL_SERVICE`, `MAILER_INBOUND_EMAIL_DOMAIN`) |
+| S3-compatible storage | ActiveStorage (default `local`; MinIO only under the `self-hosted-storage` profile): `ProposalVersion#document`, `ProposalTemplate#file`, `KnowledgeSource#file` (`ACTIVE_STORAGE_SERVICE`, `STORAGE_ACCESS_KEY_ID`, `S3_BUCKET_NAME`) |
+| Caddy | Optional TLS proxy for `SCANSOLO_DOMAIN`, only under the `reverse-proxy` profile (`docker-compose.scansolo.yaml`). The host Nginx serves production TLS |
 | Native Chatwoot channels | Facebook, Instagram, Telegram, Line, Twilio, Slack, etc. (facebook-messenger, koala, line-bot-api, twilio-ruby, slack-ruby-client) |
 | Stripe | Billing (stripe ~> 18.0, `STRIPE_SECRET_KEY`), upstream Chatwoot |
 
@@ -23,7 +23,7 @@
 | Package | Role |
 |---|---|
 | `lib/custom_exceptions/scan_solo.rb` | ScanSolo error classes mapped to 403/422 |
-| `lib/llm/` | Provider-agnostic LLM client used by AI turns |
+| `lib/llm/` | RubyLLM configuration, model catalog and `Llm::FeatureRouter`, used by AI turns and embeddings |
 | `lib/integrations/`, `lib/captain/`, `lib/events/`, `lib/filters/` | Chatwoot shared libs (integrations, Captain AI, event names, filters) |
 | `rubocop/` | Custom RuboCop cops loaded by `.rubocop.yml` |
 | `enterprise/` | Chatwoot EE overlay (`prepend_mod_with` / `include_mod_with`), separate license; removed in the CI FOSS run (`run_foss_spec.yml`) |
@@ -39,7 +39,7 @@
 | Wisper | Event bus; `ScanSolo::ConversationListener` subscribes to `message_created` / `message_updated` |
 | Rack::Attack | `RATE_LIMIT_SCANSOLO_MAKE_CALLBACK` (60), `_KNOWLEDGE_WRITES` (20), `_RETRIEVAL_TESTS` (30), `_PUBLISH` (10) per minute |
 | Observability | sentry-ruby/@sentry/vue, datadog, newrelic_rpm, scout_apm, elastic-apm, opentelemetry (Gemfile) |
-| Backup container | `backup` service in `docker-compose.scansolo.yaml` |
+| Backup container | `backup` service in `docker-compose.scansolo.yaml`: one-off `pg_dump`, only under the `backup` profile, never started by `up` |
 
 ## Related documents
 

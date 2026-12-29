@@ -12,7 +12,7 @@
 ### 2. Service objects with `self.call` → `new(...).call`
 
 - Each domain operation is a class with a class-level `call` that delegates to an instance. 102 `def self.call` definitions under `app/services/scan_solo/` (e.g. `ScanSolo::Cadence::StopRecalculatePolicy`, `ScanSolo::Pipeline::InboundMessageTransitionRule`).
-- Pure decision modules expose module functions, e.g. `ScanSolo::Commercial::EscalationGate.decide`.
+- Pure decision modules expose module functions, e.g. `ScanSolo::Commercial::EscalationGate.decide`, `ScanSolo::Reports::CommercialStatus.call`.
 
 ### 3. Single entry point per state change
 
@@ -53,8 +53,13 @@
 
 ### 11. Deterministic tests with injected mocks
 
-- LLM and embedding calls in specs use `ScanSolo::TestMode::MockLlmProvider` / `MockEmbeddingProvider`. HTTP is blocked with webmock (`stub_request` in `pipeline_opportunities_create_spec.rb`).
-- Credentials are stubbed via `allow(Rails.application.credentials).to receive(:dig)` (`spec/requests/webhooks/scan_solo/make_spec.rb`).
+- Test doubles make no HTTP request: `ScanSolo::TestMode::MockLlmProvider`, `MockEmbeddingProvider`, `ScanSolo::Proposal::MockProvider`. Services accept them by injection (`llm_provider:`, `embedding_provider:`, `provider:`).
+- `webmock` is in the Gemfile for HTTP stubs. Vitest runs with `mockReset` and `clearMocks` (`vitest.config.ts`).
+
+### 12. External I/O outside transactions
+
+- Jobs and sends are enqueued with `ActiveRecord.after_all_transactions_commit` (`LeadState::CompletionService`, `Proposal::ApproveService`).
+- `Quote::EmailThread.post!`, `Proposal::DeliveryService` and `Quote::DeliveryFailureService` raise `CustomExceptions::ScanSolo::DeliveryInsideTransaction` when called inside an open transaction.
 
 ## Related documents
 

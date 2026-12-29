@@ -23,11 +23,13 @@ app/
   javascript/dashboard/                    # Vue 3 dashboard; routes/dashboard/scansolo/, store/scansolo/, api/scansolo*.js
 enterprise/                                # Chatwoot EE overlay (separate license)
 config/                                    # routes.rb, sidekiq.yml, schedule.yml, llm.yml, scan_solo/quote_request_email.yml
-db/migrate/                                # 227 migrations; ScanSolo from 20260918005004
-lib/                                       # custom_exceptions/scan_solo.rb, llm/, integrations/
-spec/                                      # RSpec tree; spec/services/scan_solo, spec/requests/api/v1/accounts/scan_solo
+db/migrate/                                # 227 migrations; ScanSolo from 20260917231850
+lib/                                       # custom_exceptions/scan_solo.rb, llm/, integrations/, tasks/scansolo.rake
+swagger/                                   # OpenAPI sources + swagger.json; no scan_solo paths
 tests/playwright/                          # E2E suite
-docker/ + docker-compose.scansolo.yaml     # prod stack: rails, sidekiq, postgres, redis, gotenberg, minio, caddy, backup
+docker-compose.production.yaml             # prod base: rails, sidekiq, postgres, redis
+docker-compose.scansolo.yaml               # additive overlay: gotenberg always; minio, caddy, backup only by profile; host Nginx serves TLS
+docker/                                    # Dockerfile (needs build-arg GIT_SHA), dev Dockerfiles, entrypoints
 ```
 
 ### Layer responsibilities
@@ -39,7 +41,7 @@ docker/ + docker-compose.scansolo.yaml     # prod stack: rails, sidekiq, postgre
 | Services (`app/services/scan_solo/`) | State transitions, cadence, AI turn, proposals, quote e-mail, audit | HTTP rendering |
 | Jobs (`app/jobs/scan_solo/`) | Async execution, per-conversation Redis mutex (`ScanSolo::AiTurnJob`) | Business decisions (delegated to services) |
 | Models (`app/models/scan_solo/`) | Enums, inclusion validations, associations, unique-index invariants | Cross-entity workflows |
-| Policies (`app/policies/scan_solo/`) | Role checks (`administrator?`, `commercial_user?`) | Data scoping beyond the account |
+| Policies (`app/policies/scan_solo/`) | Role checks: administrator, published commercial user, opportunity owner, assigned agent, quote inbox member | Data scoping beyond the account |
 | Vue dashboard | ScanSolo UI (pipeline Kanban, AI agent center, knowledge, proposals, reports) | Business classification (e.g. `commercial_status` comes from the server) |
 
 ### External integration points
@@ -48,10 +50,10 @@ docker/ + docker-compose.scansolo.yaml     # prod stack: rails, sidekiq, postgre
 |---|---|---|
 | Make | `ScanSolo::Make::OutboundRequestService`; credentials `scan_solo.make.{scenario_url,secret,inbound_signing_secret}` | Callback HMAC-SHA256 in `X-Make-Signature` |
 | Gotenberg | `ScanSolo::Proposal::GotenbergClient`; `SCANSOLO_GOTENBERG_URL` | Takes precedence over Make (`ScanSolo::Proposal::Integration.local?`) |
-| LLM | `lib/llm`, `config/llm.yml`, `ScanSolo::AiAgent::ModelResolver` | Mock `ScanSolo::TestMode::MockLlmProvider` in specs |
-| Embeddings | `ScanSolo::Knowledge::EmbeddingService` | pgvector `vector(1536)` |
+| LLM | `lib/llm`, `config/llm.yml`, `ScanSolo::AiAgent::ModelResolver` | OpenAI models only; key from `InstallationConfig` `CAPTAIN_OPEN_AI_API_KEY`. Test double `ScanSolo::TestMode::MockLlmProvider` |
+| Embeddings | `ScanSolo::Knowledge::EmbeddingService` | `text-embedding-3-small`, pgvector `vector(1536)`, no vector index (exact cosine search) |
 | WhatsApp templates | `ScanSolo::Messaging::NativeTemplateSender`, `TemplateResolver` | Approved Meta templates for cadence |
-| E-mail | `ScanSolo::Quote::Mailbox`, `ScanSolo::Notifications::EmailAdapter` | Quote request/reply, proposal delivery |
+| E-mail | `ScanSolo::Quote::Mailbox`, `ScanSolo::Notifications::EmailAdapter` | Quote request/reply, proposal delivery. `ScanSolo::Quote::EmailThread.post!` enforces the recipient |
 
 ### Macro flow: inbound message to AI reply
 
@@ -72,7 +74,9 @@ WhatsApp --> Chatwoot Message (native) --> Dispatcher/AsyncDispatcher
                                              |
                                              v
           TurnOrchestrator: ContextAssembler -> InputGuardrail -> ModelInvoker
-                  -> AttemptRunner (Actions::Registry) -> OutputValidator -> ResponseSender
+                  -> AttemptRunner (Actions::Registry -> CompletionService -> commercial outcome
+                                    -> OutputValidator -> ResponseSender)
+                  -> blocked: regenerate once, then fixed fallback reply
 ```
 
 ### Macro flow: proposal generation
@@ -83,7 +87,8 @@ QuoteRequestJob --> e-mail to commercial --> reply --> QuoteReplyJob
    --> Proposal::GenerateService --> Integration.provider!
           |-- LocalProvider --> ProposalLocalGenerationJob --> Gotenberg PDF
           |-- MakeProvider  --> MakeRequest --> Make --> POST /webhooks/scan_solo/make
-   --> awaiting_approval --> ApproveService --> ProposalDeliveryJob (e-mail + WhatsApp notice)
+   --> awaiting_approval --> ApproveService --> ProposalDeliveryJob --> e-mail to lead (CC commercial)
+   --> DeliveryReconciler (native source_id) --> sent --> stage proposta_enviada --> WhatsApp notice + follow-up template
 ```
 
 ### Macro flow: scheduled jobs (sidekiq-cron)

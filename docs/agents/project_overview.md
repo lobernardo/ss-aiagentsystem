@@ -23,9 +23,9 @@ ScanSolo AI Agent System runs ScanSolo's WhatsApp sales operation on a Chatwoot 
 | Chatwoot dashboard (Vue 3) | Agent/admin UI. ScanSolo screens in `app/javascript/dashboard/routes/dashboard/scansolo/`, 15 `scansolo*.js` API clients |
 | Make (integromat) | Outbound proposal generate/send requests (`ScanSolo::Make::OutboundRequestService`). Signed callback to `POST /webhooks/scan_solo/make` |
 | Gotenberg 8.37.0 | Local PDF proposal generation when `SCANSOLO_GOTENBERG_URL` is set (`ScanSolo::Proposal::GotenbergClient`) |
-| LLM providers (OpenAI / Anthropic / Gemini) | AI turn model calls via `lib/llm` (`config/llm.yml`) |
+| OpenAI | AI turn and embedding calls through RubyLLM (`lib/llm`). `config/llm.yml` limits `scansolo_agent_response` to `gpt-4.1-mini`, `gpt-4.1`, `gpt-5.1`, `gpt-5.2` |
 | Commercial e-mail inbox | Quote request e-mails and parsed replies (`ScanSolo::Quote::Mailbox`, `ScanSolo::QuoteReplyJob`) |
-| MinIO / S3 | ActiveStorage (`docker-compose.scansolo.yaml`) |
+| S3-compatible storage | ActiveStorage backend chosen by `ACTIVE_STORAGE_SERVICE` (default `local`). MinIO only under the `self-hosted-storage` profile of `docker-compose.scansolo.yaml` |
 
 ### Macro flow
 
@@ -34,9 +34,9 @@ ScanSolo AI Agent System runs ScanSolo's WhatsApp sales operation on a Chatwoot 
 3. `ScanSolo::Eligibility.for_message` checks 4 things: account flag, published+enabled config, inbox on the allowlist, no active bot.
 4. Incoming message, eligible: bootstrap the opportunity → move `novo_lead` to `em_contato` → interrupt the cadence → check opt-out keywords → enqueue `ScanSolo::AiTurnJob`.
 5. `ScanSolo::AiTurn::TurnOrchestrator` assembles context + RAG, runs the input guardrail and calls the model (max 2 attempts), then runs actions through `ScanSolo::Actions::Registry`, validates the output and sends the reply.
-6. Actions write lead state and qualification fields, move stages, escalate to commercial, hand off, or send cadence signals.
-7. A qualified lead gets a quote request e-mail to the commercial team. The parsed reply feeds proposal generation (Local/Gotenberg or Make).
-8. Proposal approval → e-mail delivery to the lead + WhatsApp notice. Stages end at `ganho`/`perdido`.
+6. Actions write lead state and qualification fields, move stages, add private notes, escalate to commercial, or send cadence signals. `human_handoff` is never offered to the model.
+7. When no required field is `faltante`, the qualification concludes and `ScanSolo::QuoteRequestJob` e-mails the commercial team. The parsed reply feeds proposal generation (Local/Gotenberg or Make).
+8. Human approval → e-mail delivery to the lead → stage `proposta_enviada` → WhatsApp notice + 1 follow-up template. Stages end at `ganho`/`perdido`.
 
 ### Out of scope
 

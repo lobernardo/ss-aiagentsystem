@@ -12,10 +12,10 @@
 | Component | Value | Source |
 |---|---|---|
 | HTTP server | Puma ~> 7.2 (7.2.1) | Gemfile, `config/puma.rb` |
-| Workers | Sidekiq ~> 7.3.10 + sidekiq-cron | `config/sidekiq.yml`, `config/schedule.yml` |
-| Database | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`) | `docker-compose.yaml` |
-| Cache / queue backend | Redis | `docker-compose.yaml`, `REDIS_URL` |
-| Package managers | Bundler; pnpm@10.2.0 | `package.json` packageManager |
+| Workers | Sidekiq ~> 7.3.10 + sidekiq-cron 2.4.0 | `config/sidekiq.yml`, `config/schedule.yml` |
+| Database | PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16` dev, `0.8.1-pg16` production) | `docker-compose.yaml`, `docker-compose.production.yaml` |
+| Cache / queue backend | Redis (`redis:8.2.1-alpine` in production) | `docker-compose.production.yaml`, `REDIS_URL` |
+| Package managers | Bundler 2.5.16; pnpm@10.2.0 | `Gemfile.lock`, `package.json` packageManager |
 | Frontend state | Vuex ~4.1.0, Pinia ^3.0.4, vue-router ~4.4.5, vue-i18n 9.14.5 | `package.json` |
 | Styling | Tailwind ^3.4.19 | `tailwind.config.js` |
 | Realtime | ActionCable (`@rails/actioncable` 6.1.3) | `config/cable.yml` |
@@ -24,15 +24,15 @@
 
 | Concern | Tool | Version / config |
 |---|---|---|
-| Ruby runner | RSpec (rspec-rails) | >= 6.1.5; `.rspec` `--require spec_helper` |
-| Ruby assertions | rspec-expectations, shoulda-matchers | Gemfile |
-| Ruby mocks/fixtures | webmock, mock_redis, factory_bot_rails, climate_control, database_cleaner, test-prof | Gemfile |
-| Ruby coverage | simplecov + simplecov_json_formatter | Gemfile |
-| Contract tests | skooma (OpenAPI) | Gemfile dev/test |
+| Ruby runner | RSpec (rspec-rails) | >= 6.1.5 (7.0.1 locked); `.rspec` `--require spec_helper` |
+| Ruby assertions | rspec-expectations, shoulda-matchers | shoulda-matchers 5.3.0 |
+| Ruby mocks/fixtures | webmock, mock_redis, factory_bot_rails, climate_control, database_cleaner, test-prof | webmock 3.23.1, mock_redis 0.36.0, factory_bot_rails 6.4.3 |
+| Ruby coverage | simplecov + simplecov_json_formatter | simplecov 0.22.0 |
+| Contract tests | skooma (OpenAPI) | 0.3.7 |
 | JS runner | Vitest | 3.0.5; `vitest.config.ts`, `vitest.setup.js` |
 | JS component tests | @vue/test-utils, jsdom, fake-indexeddb | ^2.4.6 / ^27.2.0 |
 | JS coverage | @vitest/coverage-v8 | 3.0.5 |
-| E2E | Playwright | `tests/playwright/playwright.config.ts` |
+| E2E | Playwright | ^1.56.1; `tests/playwright/playwright.config.ts` |
 
 Commands:
 
@@ -48,12 +48,12 @@ npx playwright test                   # inside tests/playwright
 
 | System | Client wiring |
 |---|---|
-| Make | `ScanSolo::Make::OutboundRequestService` + `CallbackVerifier` (json_schemer) |
-| Gotenberg 8.37.0 | `ScanSolo::Proposal::GotenbergClient`, `SCANSOLO_GOTENBERG_URL` |
-| LLM | ruby_llm >= 1.14.1, ruby-openai, ai-agents >= 0.12.0; `lib/llm`, `config/llm.yml` |
-| PDF/DOCX parsing | pdf-reader, rubyzip ~> 2.4 (`ScanSolo::AiTurn::AttachmentReader`) |
-| Templating | liquid (`ScanSolo::Proposal::TemplateRenderer`) |
-| Object storage | aws-sdk-s3 → MinIO in `docker-compose.scansolo.yaml` |
+| Make | `ScanSolo::Make::OutboundRequestService` (HTTParty) + `CallbackVerifier` (json_schemer) |
+| Gotenberg 8.37.0 | `ScanSolo::Proposal::GotenbergClient` (rest-client), `SCANSOLO_GOTENBERG_URL` |
+| LLM | ruby_llm >= 1.14.1 (1.15.0 locked); `lib/llm`, `config/llm.yml`. ruby-openai 7.3.1 and ai-agents 0.12.0 also installed |
+| PDF text extraction | pdf-reader 2.16.0 (`ScanSolo::AiTurn::AttachmentReader`) |
+| Proposal `.docx` template | rubyzip ~> 2.4 + Nokogiri, `{{PLACEHOLDER}}` tokens (`ScanSolo::Proposal::TemplateDocument`, `TemplateRenderer`) |
+| Object storage | aws-sdk-s3, `ACTIVE_STORAGE_SERVICE` (default `local`); optional MinIO profile in `docker-compose.scansolo.yaml` |
 
 ## Related documents
 

@@ -346,6 +346,14 @@ RSpec.describe ScanSolo::AiTurn::PromptBuilder do
       new_rules.each { |rule| expect(without_number).not_to include(rule) }
     end
 
+    it 'limits the unanswered doubt reasons to questions the base does not answer' do
+      system = system_for.call(empty_free_text, number: '+5511999999999')
+
+      expect(system).to include('Use o reason duvida_sem_resposta ou sem_informacao_base só quando',
+                                'Não use para currículo ou vaga, fornecedor, assunto não comercial ou dado de qualificação que falta.',
+                                'Se a base responde, responda sem passar o contato.')
+    end
+
     it 'drops the old stage-free triggers 2), 3) and 4)' do
       system = system_for.call(empty_free_text, number: '+5511999999999')
 

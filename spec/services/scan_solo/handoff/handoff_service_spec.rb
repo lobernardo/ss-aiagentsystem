@@ -101,6 +101,18 @@ RSpec.describe ScanSolo::Handoff::HandoffService do
       expect(conversation.messages.where(private: true).last.content).to include('Status da proposta: Gerada')
     end
 
+    ScanSolo::ProposalVersion.statuses.each_key do |status|
+      it "writes the note with the label of a #{status} proposal version" do
+        proposal = ScanSolo::Proposal.create!(opportunity: opportunity)
+        proposal.versions.create!(status: :generated).update_column(:status, status) # rubocop:disable Rails/SkipsModelValidations
+
+        described_class.call(conversation: conversation, reason: 'transferência', actor: agent)
+
+        label = described_class::PROPOSAL_STATUS_LABELS.fetch(status)
+        expect(conversation.messages.where(private: true).sole.content).to include("Status da proposta: #{label}")
+      end
+    end
+
     it 'suppresses further automatic AI replies by moving control state away from ai_active' do
       described_class.call(conversation: conversation, reason: 'transferência', actor: agent)
 

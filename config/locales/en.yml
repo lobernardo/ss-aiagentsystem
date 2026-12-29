@@ -860,6 +860,12 @@ en:
         # No text puts punctuation right after the link: it may end in "." and the linkifiers would read it as the end of the URL.
         approved: 'Claro! Você pode falar direto com o Artur, do nosso comercial, pelo WhatsApp: %{link} ou pelo e-mail %{email}.'
         approved_repeat: 'Se ele demorar a responder, escreva para %{email}. Aqui está de novo o WhatsApp do Artur, do nosso comercial: %{link}'
+      # No punctuation right after the link here either.
+      contact_share:
+        first: 'Não tenho essa confirmação aqui. Se quiser, fale direto com o Artur, do nosso comercial, pelo e-mail %{email} ou pelo WhatsApp: %{link}'
+        first_email_only: 'Não tenho essa confirmação aqui. Se quiser, fale direto com o Artur, do nosso comercial, pelo e-mail %{email}.'
+        repeat: 'Essa eu também não tenho aqui. O Artur pode te responder pelo contato que enviei acima.'
+        next_question: 'Para seguir com o orçamento por aqui, me informe: %{fields}.'
     delivery:
       ai_reply_failed: 'A resposta da IA não foi entregue ao cliente: %{reason}. Ele não recebeu a última mensagem.'
     negotiation:

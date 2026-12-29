@@ -43,6 +43,10 @@
 #      `primeiro_pedido_email` -> `quote_sent`;
 #    - no decision -> the model reply; an "é uma IA?" question whose reply
 #      announces the contact gets the `human_request` text, in any stage.
+#    - a doubt the knowledge base does not answer, alone in the turn and with
+#      no conclusion (ScanSolo::Commercial::ContactShare) -> the fixed text
+#      with Artur's contact, once per opportunity, plus 1 required field when
+#      the collection already started; information only, never an escalation.
 #    Then the commercial link (ScanSolo::Commercial::WhatsappLink, published
 #    number only) replaces the first placeholder only when this attempt
 #    escalated; every other placeholder is dropped (RF-06, RF-07);
@@ -73,6 +77,7 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
   TURN_SCOPED_PARAMS = ScanSolo::AiTurn::PromptBuilder::TURN_SCOPED_PARAMS
   QUALIFIED_STAGES = ScanSolo::Commercial::EscalationGate::QUALIFIED_STAGES
   PLACEHOLDER = ScanSolo::Commercial::WhatsappLink::PLACEHOLDER
+  CONTACT_SHARE = ScanSolo::Commercial::ContactShare
   HUMAN_REQUEST = ScanSolo::Commercial::EscalationService::HUMAN_REQUEST
   EMAIL_FIRST_REASONS = %w[assunto_orcamento negociacao duvida_proposta].freeze
   LEAD_STATE_LABELS = ScanSolo::AiTurn::LeadStatePrompt::CATALOG_LABELS
@@ -108,7 +113,8 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
         raise ActiveRecord::Rollback
       end
 
-      ScanSolo::AiTurn::ResponseSender.call(message: message, config: config, result: result, turn: turn, action_evidence: evidence)
+      ScanSolo::AiTurn::ResponseSender.call(message: message, config: config, result: result, turn: turn, action_evidence: evidence,
+                                            offer_sent: !@contact_share_reply)
       outcome = Result.new(status: :sent)
     end
 
@@ -154,6 +160,7 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
     if opportunity
       handle_commercial_request!(evidence)
       apply_commercial_outcome!(concluded, evidence)
+      reply_contact_share! if contact_share_due?(concluded, evidence)
     end
     resolve_commercial_link!
   end
@@ -248,6 +255,38 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
       replace_reply!(unrepeated_text('scan_solo.commercial.human_request.approved', 'scan_solo.commercial.human_request.approved_repeat',
                                      link: commercial_link, email: email))
     end
+  end
+
+  # Any other commercial subject, "é uma IA?" or the conclusion keeps its own reply.
+  def contact_share_due?(concluded, evidence)
+    reasons = model_escalation_reasons
+    return false if concluded || reasons.empty? || (reasons - CONTACT_SHARE::REASONS).any?
+    return false if turn_commercial_decision || negotiation_requested?(evidence)
+
+    !ScanSolo::Commercial::Rules.identity_question?(message.content)
+  end
+
+  def reply_contact_share!
+    @contact_share_reply = true
+    keys = contact_share_keys
+    question = I18n.t('scan_solo.commercial.contact_share.next_question', fields: field_labels(keys)) if keys.any?
+    replace_reply!([contact_share_text, question].compact.join("\n\n"), asked_fields: keys)
+  end
+
+  def contact_share_text
+    return I18n.t('scan_solo.commercial.contact_share.repeat') if CONTACT_SHARE.shared?(opportunity)
+
+    CONTACT_SHARE.record!(opportunity: opportunity, reason: model_escalation_reasons.first, turn: turn)
+    key = commercial_link ? 'first' : 'first_email_only'
+    I18n.t("scan_solo.commercial.contact_share.#{key}", email: config.quote_recipient_email, link: commercial_link)
+  end
+
+  # Always 1 field, in every collection mode.
+  def contact_share_keys
+    lead_state = ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config)
+    return [] unless opportunity.em_qualificacao? || lead_state.collection[:offered_at]
+
+    (lead_state.eligible_keys & lead_state.status[:missing_fields]).first(1)
   end
 
   def reply_quote_pending!(email)
@@ -394,8 +433,9 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
     lead_state = ScanSolo::LeadState::Projection.call(opportunity: opportunity.reload, config: config) if opportunity
     ScanSolo::AiTurn::OutputValidator.call(content: result.content, restricted_information: config.restricted_information,
                                            asked_fields: result.asked_fields, lead_state: lead_state,
-                                           bulk_started: lead_state.present? && lead_state.collection[:mode_source_message_id] == message.id,
-                                           commercial_link: commercial_link, escalation_approved: escalated_in_attempt?,
+                                           bulk_started: !@contact_share_reply && lead_state.present? &&
+                                                         lead_state.collection[:mode_source_message_id] == message.id,
+                                           commercial_link: commercial_link, escalation_approved: @contact_share_reply || escalated_in_attempt?,
                                            allowed_phone_numbers: allowed_phone_numbers)
   end
 

@@ -14,19 +14,23 @@
 # of the reply actually sent in `context_snapshot`, and a turn whose prompt
 # carried the bulk offer instruction records `collection_offered_at` through
 # ScanSolo::LeadState::Writer in the same transaction, whatever the model
-# output -- an unsent reply records nothing.
+# output -- an unsent reply records nothing, nor does one whose offer was
+# replaced by the commercial contact text (`offer_sent: false`).
 class ScanSolo::AiTurn::ResponseSender
-  def self.call(message:, config:, result:, turn:, action_evidence: [])
-    new(message: message, config: config, result: result, turn: turn, action_evidence: action_evidence).call
+  # rubocop:disable Metrics/ParameterLists
+  def self.call(message:, config:, result:, turn:, action_evidence: [], offer_sent: true)
+    new(message: message, config: config, result: result, turn: turn, action_evidence: action_evidence, offer_sent: offer_sent).call
   end
 
-  def initialize(message:, config:, result:, turn:, action_evidence: [])
+  def initialize(message:, config:, result:, turn:, action_evidence: [], offer_sent: true)
     @message = message
     @config = config
     @result = result
     @turn = turn
     @action_evidence = action_evidence
+    @offer_sent = offer_sent
   end
+  # rubocop:enable Metrics/ParameterLists
 
   def call
     ActiveRecord::Base.transaction do
@@ -38,7 +42,7 @@ class ScanSolo::AiTurn::ResponseSender
 
   private
 
-  attr_reader :message, :config, :result, :turn, :action_evidence
+  attr_reader :message, :config, :result, :turn, :action_evidence, :offer_sent
 
   def create_outbound_message
     conversation = message.conversation
@@ -65,7 +69,7 @@ class ScanSolo::AiTurn::ResponseSender
       response_message_id: outbound.id,
       context_snapshot: turn.context_snapshot.merge('asked_fields' => Array(result.asked_fields))
     )
-    record_collection_offer! if turn.context_snapshot['collection_offer_instructed']
+    record_collection_offer! if offer_sent && turn.context_snapshot['collection_offer_instructed']
   end
 
   def record_collection_offer!

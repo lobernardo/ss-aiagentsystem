@@ -339,16 +339,23 @@ RSpec.describe ScanSolo::AiTurn::AttemptRunner do
         expect(opportunity.lead_state.reload.collection_offered_at).to be_present
       end
 
-      { 'duvida_sem_resposta' => 'scan_solo.qualification.fallback_reply.generic',
-        'pedido_humano' => 'scan_solo.commercial.human_request.first' }.each do |other_reason, text_key|
-        it "never sends the e-mail-first text for #{other_reason} (correção de loops RF-04)" do
-          actions.first['params']['reason'] = other_reason
+      it 'never sends the e-mail-first text for pedido_humano (correção de loops RF-04)' do
+        actions.first['params']['reason'] = 'pedido_humano'
 
-          run_attempt
+        run_attempt
 
-          expect(refusal_events.sole.payload).to include('refusal' => 'etapa_nao_qualificada', 'reason' => other_reason)
-          expect(sent_reply).to eq(I18n.t(text_key))
-        end
+        expect(refusal_events.sole.payload).to include('refusal' => 'etapa_nao_qualificada', 'reason' => 'pedido_humano')
+        expect(sent_reply).to eq(human_request(:first))
+      end
+
+      it 'never sends the e-mail-first text for duvida_sem_resposta: gives the contact and asks 1 field' do
+        actions.first['params']['reason'] = 'duvida_sem_resposta'
+
+        run_attempt
+
+        expect(refusal_events).to be_none
+        expect(sent_reply).to eq("#{I18n.t('scan_solo.commercial.contact_share.first', email: 'vendas@example.com', link: published_link)}\n\n" \
+                                 'Para seguir com o orçamento por aqui, me informe: Metragem.')
       end
     end
 

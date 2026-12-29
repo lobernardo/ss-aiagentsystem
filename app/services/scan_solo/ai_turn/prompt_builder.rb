@@ -66,6 +66,9 @@ class ScanSolo::AiTurn::PromptBuilder # rubocop:disable Metrics/ClassLength
     'Em qualquer etapa, sinalize com escalate_to_commercial, com o reason adequado, todo pedido de preço, prazo, cotação, ' \
     'locação ou negociação, toda dúvida sem resposta na base de conhecimento e todo pedido para falar com uma pessoa, ' \
     'um humano ou um atendente. Isso só sinaliza o pedido: quem decide o encaminhamento ao Artur, do comercial, é a aplicação.',
+    'Use o reason duvida_sem_resposta ou sem_informacao_base só quando o cliente perguntar algo sobre os serviços que a base de ' \
+    'conhecimento não responde; a aplicação passa o contato do Artur. Não use para currículo ou vaga, fornecedor, assunto não ' \
+    'comercial ou dado de qualificação que falta. Se a base responde, responda sem passar o contato.',
     'Antes de qualificado (novo_lead, em_contato ou em_qualificacao): explique que valores e prazos vêm na proposta que o ' \
     'comercial envia por e-mail, informe o e-mail %<email>s e siga com a próxima pergunta pendente, sem repetir o que já foi respondido.',
     'Se a conversa já explicou que valores e prazos vêm na proposta, não repita essa explicação: responda o que o cliente perguntou agora.',

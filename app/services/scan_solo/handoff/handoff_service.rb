@@ -29,7 +29,9 @@ class ScanSolo::Handoff::HandoffService
     'generated' => 'Gerada',
     'approved' => 'Aprovada',
     'sent' => 'Enviada',
-    'failed' => 'Falhou'
+    'failed' => 'Falhou',
+    'awaiting_approval' => 'Aguardando aprovação',
+    'rejected' => 'Rejeitada'
   }.freeze
 
   RECENT_MESSAGE_LIMIT = 3

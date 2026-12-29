@@ -90,8 +90,8 @@ RSpec.describe 'ScanSolo escalação comercial wa.me' do # rubocop:disable RSpec
 
   # Escalação filtrada RF-01: before qualificado no trigger gets the link;
   # correção de loops RF-04: only the price reasons get the e-mail text.
-  describe '(a) the 4 triggers in em_contato (escalação filtrada RF-01, RF-12)' do
-    { 'duvida_proposta' => true, 'assunto_orcamento' => true, 'duvida_sem_resposta' => false, 'pedido_humano' => false }.each do |reason, by_email|
+  describe '(a) the 3 triggers in em_contato (escalação filtrada RF-01, RF-12)' do
+    { 'duvida_proposta' => true, 'assunto_orcamento' => true, 'pedido_humano' => false }.each do |reason, by_email|
       it "answers #{reason} #{by_email ? 'with' : 'without'} the e-mail, with no link, no mark and no commercial notice" do
         turn = run_turn(create_message('Quero falar com uma pessoa, por favor.'), escalation(reason))
 
@@ -106,7 +106,7 @@ RSpec.describe 'ScanSolo escalação comercial wa.me' do # rubocop:disable RSpec
     end
   end
 
-  describe '(a2) the 4 triggers on an eligible opportunity not escalated before (RF-06, RF-12, RF-23, RNF-04)' do
+  describe '(a2) the 3 triggers on an eligible opportunity not escalated before (RF-06, RF-12, RF-23, RNF-04)' do
     let(:stage) { :qualificado }
 
     before { qualify_for_link! }
@@ -114,7 +114,6 @@ RSpec.describe 'ScanSolo escalação comercial wa.me' do # rubocop:disable RSpec
     {
       'duvida_proposta' => 'Não entendi o escopo da proposta, pode explicar?',
       'assunto_orcamento' => 'Quanto fica o orçamento para 800 m²?',
-      'duvida_sem_resposta' => 'Vocês fazem laudo para o corpo de bombeiros?',
       'pedido_humano' => 'Quero falar com uma pessoa, por favor.'
     }.each do |reason, question|
       context "with #{reason}" do
@@ -137,7 +136,8 @@ RSpec.describe 'ScanSolo escalação comercial wa.me' do # rubocop:disable RSpec
         turn = run_turn(create_message('Vocês fazem laudo para o corpo de bombeiros?'), escalation('duvida_sem_resposta'))
 
         expect(turn.knowledge_evidence).to be_empty
-        expect(opportunity.reload.escalation_reason).to eq('duvida_sem_resposta')
+        expect(opportunity.reload.escalation_reason).to be_nil
+        expect(events('commercial.contact_shared').sole.payload).to include('reason' => 'duvida_sem_resposta')
       end
     end
   end

@@ -163,7 +163,8 @@ RSpec.describe 'ScanSolo escalação filtrada' do # rubocop:disable RSpec/Descri
 
         expect(replies.count { |reply| reply.start_with?(email_first(:before_qualified)) }).to eq(1)
         expect(replies.each_cons(2).count { |previous, current| previous == current }).to eq(0)
-        expect(replies.join("\n")).not_to include('wa.me/', 'api.whatsapp.com', '{{')
+        # The 2 unanswered doubt reasons come first: the contact goes out once, as information.
+        expect(replies.map { |reply| reply.scan(%r{wa\.me/|api\.whatsapp\.com|\{\{}).size }).to eq([1, 0, 0, 0, 0, 0, 0])
         expect(opportunity.reload).to have_attributes(stage: 'em_qualificacao', escalated_to_commercial_at: nil, escalation_reason: nil,
                                                       email_redirect_count: 0)
         expect(events('commercial.escalated')).to be_none

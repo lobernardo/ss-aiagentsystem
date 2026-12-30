@@ -263,7 +263,13 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
     return false if concluded || reasons.empty? || (reasons - CONTACT_SHARE::REASONS).any?
     return false if turn_commercial_decision || negotiation_requested?(evidence)
 
-    !ScanSolo::Commercial::Rules.identity_question?(message.content)
+    !data_only_answer?(evidence) && !ScanSolo::Commercial::Rules.identity_question?(message.content)
+  end
+
+  # The lead only answered the collection ("3 metros", "não sei"): a doubt
+  # signalled by mistake keeps the model reply, unless it announces the contact.
+  def data_only_answer?(evidence)
+    evidence.any? { |item| item[:action_id] == 'qualification_field' } && message.content.to_s.exclude?('?') && !promises_contact?
   end
 
   def reply_contact_share!
@@ -274,11 +280,17 @@ class ScanSolo::AiTurn::AttemptRunner # rubocop:disable Metrics/ClassLength
   end
 
   def contact_share_text
-    return I18n.t('scan_solo.commercial.contact_share.repeat') if CONTACT_SHARE.shared?(opportunity)
+    return contact_share_repeat_text if CONTACT_SHARE.shared?(opportunity)
 
     CONTACT_SHARE.record!(opportunity: opportunity, reason: model_escalation_reasons.first, turn: turn)
     key = commercial_link ? 'first' : 'first_email_only'
     I18n.t("scan_solo.commercial.contact_share.#{key}", email: config.quote_recipient_email, link: commercial_link)
+  end
+
+  # Compared by prefix: the last message may end with the next question.
+  def contact_share_repeat_text
+    text = I18n.t('scan_solo.commercial.contact_share.repeat')
+    public_replies.order(:id).last&.content.to_s.start_with?(text) ? I18n.t('scan_solo.commercial.contact_share.repeat_again') : text
   end
 
   # Always 1 field, in every collection mode.

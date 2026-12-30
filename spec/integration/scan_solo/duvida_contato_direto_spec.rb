@@ -111,6 +111,29 @@ RSpec.describe 'ScanSolo dúvida sem resposta: contato direto' do # rubocop:disa
     expect_information_only('em_qualificacao')
   end
 
+  it 'varies the text when the doubts come in a row' do
+    replies = ['Fazem laudo?', 'E sondagem no mar?', 'E drone?', 'E topografia?'].map { |question| reply_of(run_turn(question, doubt)) }
+
+    again = 'Sobre isso também não tenho a informação. O melhor caminho é o contato do Artur que te passei.'
+    expect(replies.drop(1)).to eq([repeat_text, again, repeat_text].map { |text| "#{text}#{next_question}" })
+  end
+
+  it 'keeps the model reply when the lead only answered the collection' do
+    fields = action('qualification_field', fields: { metragem: '50 metros' })
+    turn = run_turn('50 metros', doubt(reply: 'Anotado, 50 metros.', extra: [fields]))
+
+    expect(reply_of(turn)).to eq('Anotado, 50 metros.')
+    expect(events('commercial.contact_shared')).to be_none
+    expect_information_only('em_qualificacao')
+  end
+
+  it 'gives the contact when the answer also brings a question' do
+    fields = action('qualification_field', fields: { metragem: '50 metros' })
+    turn = run_turn('50 metros. Fazem laudo?', doubt(extra: [fields]))
+
+    expect(reply_of(turn)).to start_with(first_text)
+  end
+
   it 'gives the contact in qualificado with the quote sent, where the gate would approve the link' do
     ScanSolo::QuoteRequest.create!(account: account, opportunity: opportunity, correlation_id: SecureRandom.uuid, sent_at: 1.day.ago)
     opportunity.update!(stage: :qualificado, email_redirect_count: 1)
